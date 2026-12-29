@@ -210,7 +210,7 @@ const check = (name, want, got) => { if (same(want, got)) ok(name); else bad(nam
 
 const profile = mkdtempSync(join(tmpdir(), 'uruk-browser-'));
 const port = 9400 + Math.floor(Math.random() * 400);
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank'], { stdio: 'ignore' });
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank'], { stdio: 'ignore', detached: process.platform !== 'win32' });
 let cdp;
 try {
   cdp = await connect(port);
@@ -578,13 +578,22 @@ try {
   bad('the run completed', String(e && e.message || e).slice(0, 300));
 } finally {
   if (cdp) cdp.close();
-  chrome.kill('SIGKILL');
+  try {
+    if (process.platform !== 'win32' && chrome.pid) process.kill(-chrome.pid, 'SIGKILL');
+    else chrome.kill('SIGKILL');
+  } catch { /* already gone */ }
   await new Promise((resolve) => {
     if (chrome.exitCode !== null || chrome.signalCode !== null) return resolve();
-    const timer = setTimeout(() => { chrome.kill('SIGKILL'); resolve(); }, 2000);
+    const timer = setTimeout(() => { try { chrome.kill('SIGKILL'); } catch {} resolve(); }, 2000);
     chrome.once('exit', () => { clearTimeout(timer); resolve(); });
   });
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (e) {
+    // Cleanup must never fail the gate: Chrome may still have a child holding
+    // the profile directory open. The temporary directory is disposable.
+    console.log(`  --    browser profile cleanup skipped (${e.code || e.message})`);
+  }
 }
 console.log(fail ? `browser: ${fail} FAIL` : 'browser: all pass');
 process.exit(fail ? 1 : 0);

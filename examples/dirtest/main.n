@@ -3,8 +3,8 @@
 ; three Nops it leaves, shifting every later pc — the init thread's entry
 ; point included (it used to start three instructions into its own body).
 0 ticks!
+0 wait_until!
 ticks++
-import c"sleep"(int)->int
 
 ; use a shared helper from util.n
 42 'double "%d" format print
@@ -14,8 +14,10 @@ wcond wbody while
 
 ch "hello from main" enqueue
 
-; give bg thread time to receive and print
-1 'sleep
+; give the background thread time to receive and print, without a C sleep
+now wait_until!
+wait_until 1000000000 add wait_until!
+wait_due wait_step while
 
 "main done" print
 0 ret
@@ -23,5 +25,8 @@ wcond:
   'bg_chan ch! ch
   0 eq ret
 wbody:
-  1 'sleep
+  0 ret
+wait_due:
+  now wait_until lt ret
+wait_step:
   0 ret

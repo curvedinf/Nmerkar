@@ -1,0 +1,33 @@
+use "uruk"
+0 s0!
+
+slowdue: ret now s0 1000000000 add lt
+slowstep: ret
+
+wslow: n!
+  now s0!
+  slowdue slowstep while
+  ret n 2 mul
+"double" wslow worker
+
+weave
+  pages:
+    ret input
+  4 reports: pages!
+    ret pages "double" read
+save batch!
+
+"/api/batch" batchjob api
+"/api/empty" emptyjob api
+ret serve
+
+batchjob:
+  [1 2 3 4] batch "default" on job t!
+  t result r! show
+  t events evs! show
+  ret
+
+emptyjob:
+  [] batch "default" on job t!
+  t result r! show
+  ret

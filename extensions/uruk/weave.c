@@ -211,6 +211,8 @@ static int uruk_weave_boot(void) {
          uruk_weave_column("steps", "args", "TEXT") &&
          uruk_weave_column("steps", "deps", "TEXT") &&
          uruk_weave_column("steps", "fanout", "INTEGER NOT NULL DEFAULT 0") &&
+         uruk_weave_column("steps", "fanout_parent", "INTEGER NOT NULL DEFAULT 0") &&
+         uruk_weave_column("steps", "item_index", "INTEGER NOT NULL DEFAULT -1") &&
          uruk_weave_column("steps", "terminal", "INTEGER NOT NULL DEFAULT 0");
 }
 
@@ -218,6 +220,166 @@ static void uruk_weave_idem(void* ptr, const char* pool, const char* args_json,
                             long long uid, UrukReq* r, char* idem) {
   UrukWeavePlan* p = (UrukWeavePlan*)ptr;
   uruk_job_idem(p->idem_label, pool, args_json, uid, r, idem);
+}
+
+/* Mark a fanout coordinator done and record its terminal event. */
+static int uruk_fanout_parent_done(long long job, long long parent, const char* result) {
+  sqlite3_stmt* up = 0, *ev = 0;
+  long long now = uruk_now_ms();
+  if (sqlite3_prepare_v2(uruk_db,
+        "UPDATE steps SET state='done',result=?,lease_token=NULL,lease_until=0,updated_at=? WHERE id=? AND state='waiting'",
+        -1, &up, 0) != SQLITE_OK) return -1;
+  sqlite3_bind_text(up, 1, result, -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int64(up, 2, now);
+  sqlite3_bind_int64(up, 3, parent);
+  if (sqlite3_step(up) != SQLITE_DONE) { sqlite3_finalize(up); return -1; }
+  sqlite3_finalize(up);
+  if (sqlite3_prepare_v2(uruk_db, "INSERT INTO events(job_id,at,kind,detail) VALUES(?,?,'done',?)", -1, &ev, 0) != SQLITE_OK) return -1;
+  sqlite3_bind_int64(ev, 1, job);
+  sqlite3_bind_int64(ev, 2, now);
+  char detail[128];
+  snprintf(detail, sizeof(detail), "{\"step\":%lld,\"fanout\":1}", parent);
+  sqlite3_bind_text(ev, 3, detail, -1, SQLITE_TRANSIENT);
+  int ok = sqlite3_step(ev) == SQLITE_DONE;
+  sqlite3_finalize(ev);
+  return ok ? 0 : -1;
+}
+
+/* Expand one fanout input list into durable per-item steps.  The coordinator
+   stays waiting; each child has its own lease, retry policy and item index. */
+static int uruk_fanout_expand(const char* label, const char* pool, int arity,
+                              const char* task, long long job, long long parent,
+                              long long seq, const char* args_json, const char* deps_text,
+                              Ctx* cx, int* empty, char* err, size_t errn) {
+  Cell textc = uruk_str(args_json ? args_json : "null");
+  UF_PROTECT((void**)(void*)&textc.i);
+  UrukJsonArg ja;
+  ja.cx = cx; ja.in = textc; ja.out = uf_mki(0);
+  UF_PROTECT((void**)(void*)&ja.out.i);
+  int ok = uf_try_host(cx, uruk_parse_cb, &ja);
+  if (!ok) {
+    snprintf(err, errn, "fanout input is not valid JSON: %s", uf_die_last());
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  Dyn* items = uruk_as_list(ja.out);
+  if (!items) {
+    snprintf(err, errn, "fanout input must be a list");
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  if (items->len > 64) {
+    snprintf(err, errn, "fanout input has more than 64 items");
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  /* Claim the expansion exactly once.  A second completion must not create
+     another generation of children for the same coordinator. */
+  sqlite3_stmt* mark = 0;
+  if (sqlite3_prepare_v2(uruk_db, "UPDATE steps SET item_index=-2 WHERE id=? AND item_index=-1", -1, &mark, 0) != SQLITE_OK) {
+    snprintf(err, errn, "sqlite: %s", sqlite3_errmsg(uruk_db));
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  sqlite3_bind_int64(mark, 1, parent);
+  int marked = sqlite3_step(mark) == SQLITE_DONE && sqlite3_changes(uruk_db) == 1;
+  sqlite3_finalize(mark);
+  if (!marked) {
+    snprintf(err, errn, "fanout was already expanded");
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  *empty = items->len == 0;
+  if (*empty) {
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return uruk_fanout_parent_done(job, parent, "[]") == 0;
+  }
+  for (uint64_t k = 0; k < items->len; k++) {
+    char* item_json = uruk_json_text(cx, &items->data[k]);
+    if (!item_json) {
+      snprintf(err, errn, "fanout item cannot be encoded: %s", uf_die_last());
+      UF_UNPROTECT(); UF_UNPROTECT();
+      return 0;
+    }
+    sqlite3_stmt* q = 0;
+    const char* sql = "INSERT INTO steps(job_id,seq,label,pool,arity,state,created_at,updated_at,kind,task,args,deps,fanout,fanout_parent,item_index,terminal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    if (sqlite3_prepare_v2(uruk_db, sql, -1, &q, 0) != SQLITE_OK) {
+      free(item_json);
+      snprintf(err, errn, "sqlite: %s", sqlite3_errmsg(uruk_db));
+      UF_UNPROTECT(); UF_UNPROTECT();
+      return 0;
+    }
+    long long now = uruk_now_ms();
+    sqlite3_bind_int64(q, 1, job); sqlite3_bind_int64(q, 2, seq);
+    sqlite3_bind_text(q, 3, label, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(q, 4, pool, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(q, 5, arity); sqlite3_bind_text(q, 6, "queued", -1, SQLITE_STATIC);
+    sqlite3_bind_int64(q, 7, now); sqlite3_bind_int64(q, 8, now);
+    sqlite3_bind_int(q, 9, 1); sqlite3_bind_text(q, 10, task, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(q, 11, item_json, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(q, 12, deps_text ? deps_text : "[]", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(q, 13, 0); sqlite3_bind_int64(q, 14, parent);
+    sqlite3_bind_int64(q, 15, (long long)k); sqlite3_bind_int(q, 16, 0);
+    int rc = sqlite3_step(q);
+    sqlite3_finalize(q);
+    free(item_json);
+    if (rc != SQLITE_DONE) {
+      snprintf(err, errn, "sqlite: %s", sqlite3_errmsg(uruk_db));
+      UF_UNPROTECT(); UF_UNPROTECT();
+      return 0;
+    }
+  }
+  UF_UNPROTECT(); UF_UNPROTECT();
+  return 1;
+}
+
+/* When the last child lands, collapse its rows into the coordinator result. */
+static int uruk_fanout_finish_parent(long long job, long long finished) {
+  sqlite3_stmt* q = 0;
+  long long parent = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT fanout_parent FROM steps WHERE id=?", -1, &q, 0) != SQLITE_OK) return -1;
+  sqlite3_bind_int64(q, 1, finished);
+  if (sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); return 0; }
+  parent = sqlite3_column_int64(q, 0);
+  sqlite3_finalize(q); q = 0;
+  if (!parent) return 0;
+  sqlite3_stmt* check = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT state FROM steps WHERE id=?", -1, &check, 0) != SQLITE_OK) return -1;
+  sqlite3_bind_int64(check, 1, parent);
+  if (sqlite3_step(check) != SQLITE_ROW) { sqlite3_finalize(check); return -1; }
+  const char* st = (const char*)sqlite3_column_text(check, 0);
+  int waiting = st && !strcmp(st, "waiting");
+  sqlite3_finalize(check);
+  if (!waiting) return 0;
+  int left = 0, failed = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT state FROM steps WHERE fanout_parent=?", -1, &q, 0) != SQLITE_OK) return -1;
+  sqlite3_bind_int64(q, 1, parent);
+  while (sqlite3_step(q) == SQLITE_ROW) {
+    const char* s = (const char*)sqlite3_column_text(q, 0);
+    if (!s || (strcmp(s, "done") && strcmp(s, "cancelled") && strcmp(s, "failed"))) left++;
+    if (s && !strcmp(s, "failed")) failed++;
+  }
+  sqlite3_finalize(q); q = 0;
+  if (left || failed) return 0;
+  UrukBuf b;
+  memset(&b, 0, sizeof(b));
+  uruk_buf_puts(&b, "[");
+  int first = 1;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT result FROM steps WHERE fanout_parent=? ORDER BY item_index", -1, &q, 0) == SQLITE_OK) {
+    sqlite3_bind_int64(q, 1, parent);
+    while (sqlite3_step(q) == SQLITE_ROW) {
+      if (!first) uruk_buf_puts(&b, ",");
+      first = 0;
+      const char* result = (const char*)sqlite3_column_text(q, 0);
+      uruk_buf_puts(&b, result ? result : "null");
+    }
+  }
+  sqlite3_finalize(q);
+  uruk_buf_puts(&b, "]");
+  char* result = uruk_buf_take(&b);
+  int rc = uruk_fanout_parent_done(job, parent, result);
+  free(result);
+  return rc;
 }
 
 /* Insert a graph and all of its task rows in one transaction. */
@@ -259,6 +421,7 @@ static long long uruk_weave_job_submit(void* ptr, const char* pool, const char* 
   id = sqlite3_last_insert_rowid(uruk_db);
   step_ids = (long long*)calloc((size_t)p->n, sizeof(long long));
   if (!step_ids) { snprintf(err, errn, "out of memory"); goto fail; }
+  long long empty_parent = 0;
   for (int k = 0; k < p->n; k++) {
     UrukWeaveTask* t = &p->tasks[p->order[k]];
     UrukBuf deps;
@@ -271,8 +434,8 @@ static long long uruk_weave_job_submit(void* ptr, const char* pool, const char* 
     uruk_buf_puts(&deps, "]");
     char* deps_text = uruk_buf_take(&deps);
     if (sqlite3_prepare_v2(uruk_db,
-          "INSERT INTO steps(job_id,seq,label,pool,arity,state,created_at,updated_at,kind,task,args,deps,fanout,terminal) "
-          "VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?)", -1, &step, 0) != SQLITE_OK) {
+          "INSERT INTO steps(job_id,seq,label,pool,arity,state,created_at,updated_at,kind,task,args,deps,fanout,fanout_parent,item_index,terminal) "
+          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &step, 0) != SQLITE_OK) {
       free(deps_text);
       goto fail;
     }
@@ -281,22 +444,35 @@ static long long uruk_weave_job_submit(void* ptr, const char* pool, const char* 
     sqlite3_bind_text(step, 3, t->label, -1, SQLITE_STATIC);
     sqlite3_bind_text(step, 4, pool, -1, SQLITE_STATIC);
     sqlite3_bind_int(step, 5, t->arity);
-    sqlite3_bind_text(step, 6, t->ndeps ? "waiting" : "queued", -1, SQLITE_STATIC);
+    sqlite3_bind_text(step, 6, t->cnt > 1 || t->ndeps ? "waiting" : "queued", -1, SQLITE_STATIC);
     sqlite3_bind_int64(step, 7, now);
     sqlite3_bind_int64(step, 8, now);
-    sqlite3_bind_text(step, 9, t->name, -1, SQLITE_STATIC);
-    if (t->ndeps) sqlite3_bind_null(step, 10);
-    else sqlite3_bind_text(step, 10, args_json, -1, SQLITE_STATIC);
-    sqlite3_bind_text(step, 11, deps_text, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(step, 12, t->cnt > 1 ? (int)t->cnt : 0);
-    sqlite3_bind_int(step, 13, t->terminal);
+    sqlite3_bind_int(step, 9, 1);
+    sqlite3_bind_text(step, 10, t->name, -1, SQLITE_STATIC);
+    if (t->ndeps) sqlite3_bind_null(step, 11);
+    else sqlite3_bind_text(step, 11, args_json, -1, SQLITE_STATIC);
+    sqlite3_bind_text(step, 12, deps_text, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(step, 13, t->cnt > 1 ? (int)t->cnt : 0);
+    sqlite3_bind_int(step, 14, 0);
+    sqlite3_bind_int(step, 15, -1);
+    sqlite3_bind_int(step, 16, t->terminal);
     int rc = sqlite3_step(step);
-    free(deps_text);
     sqlite3_finalize(step); step = 0;
-    if (rc != SQLITE_DONE) goto fail;
+    if (rc != SQLITE_DONE) { free(deps_text); goto fail; }
     step_ids[p->order[k]] = sqlite3_last_insert_rowid(uruk_db);
     t->step = step_ids[p->order[k]];
+    if (t->cnt > 1 && !t->ndeps) {
+      int empty = 0;
+      if (!uruk_fanout_expand(t->label, pool, t->arity, t->name, id, t->step, k + 1,
+                              args_json, deps_text, main_cx, &empty, err, errn)) {
+        free(deps_text);
+        goto fail;
+      }
+      if (empty) empty_parent = t->step;
+    }
+    free(deps_text);
   }
+  if (empty_parent && uruk_weave_after_finish(id, empty_parent) != 1) goto fail;
   if (sqlite3_prepare_v2(uruk_db, "INSERT INTO events(job_id,at,kind,detail) VALUES(?,?,'submitted',?)", -1, &ev, 0) != SQLITE_OK) goto fail;
   sqlite3_bind_int64(ev, 1, id);
   sqlite3_bind_int64(ev, 2, now);
@@ -352,6 +528,7 @@ static int uruk_weave_after_finish(long long job, long long finished) {
   snprintf(state, sizeof(state), "%s", (const char*)sqlite3_column_text(q, 1) ?: "");
   sqlite3_finalize(q); q = 0;
   if (kind != 1 || strcmp(state, "done")) return 1;
+  if (uruk_fanout_finish_parent(job, finished) < 0) goto fail;
   long long ids[1024];
   int n = 0;
   if (sqlite3_prepare_v2(uruk_db, "SELECT id FROM steps WHERE job_id=? AND state='waiting' ORDER BY id", -1, &q, 0) != SQLITE_OK) goto fail;
@@ -364,12 +541,18 @@ static int uruk_weave_after_finish(long long job, long long finished) {
   for (int at = 0; at < n; at++) {
     long long id = ids[at];
     char* deps = 0;
-    int fanout = 0;
-    if (sqlite3_prepare_v2(uruk_db, "SELECT deps,fanout FROM steps WHERE id=?", -1, &q, 0) != SQLITE_OK) goto fail;
+    int fanout = 0, arity = 0, item_index = -1;
+    char label[160] = "", pool[64] = "", task[64] = "";
+    if (sqlite3_prepare_v2(uruk_db, "SELECT label,pool,arity,task,deps,fanout,item_index FROM steps WHERE id=?", -1, &q, 0) != SQLITE_OK) goto fail;
     sqlite3_bind_int64(q, 1, id);
     if (sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); goto fail; }
-    deps = uruk_db_strdup_col(q, 0);
-    fanout = sqlite3_column_int(q, 1);
+    snprintf(label, sizeof(label), "%s", (const char*)sqlite3_column_text(q, 0) ?: "");
+    snprintf(pool, sizeof(pool), "%s", (const char*)sqlite3_column_text(q, 1) ?: "");
+    arity = sqlite3_column_int(q, 2);
+    snprintf(task, sizeof(task), "%s", (const char*)sqlite3_column_text(q, 3) ?: "");
+    deps = uruk_db_strdup_col(q, 4);
+    fanout = sqlite3_column_int(q, 5);
+    item_index = sqlite3_column_int(q, 6);
     sqlite3_finalize(q); q = 0;
     if (!deps) continue;
     long long dep[64];
@@ -396,19 +579,29 @@ static int uruk_weave_after_finish(long long job, long long finished) {
       sqlite3_finalize(dq);
     }
     if (ready) {
-      if (fanout > 1 && nd != 1) bad = 1;
-      else {
+      if (fanout > 1) {
+        if (item_index != -1) {
+          /* The coordinator already has its child generation. */
+        } else if (nd != 1) bad = 1;
+        else {
+          int empty = 0;
+          char why[256] = "";
+          const char* input = result[0] ? result[0] : "null";
+          if (!uruk_fanout_expand(label, pool, arity, task, job, id, id, input, deps,
+                                  main_cx, &empty, why, sizeof(why))) {
+            uruk_log("weave: fanout expansion failed: %s", why);
+            bad = 1;
+          }
+        }
+      } else {
         UrukBuf args;
         memset(&args, 0, sizeof(args));
-        if (fanout > 1) uruk_buf_puts(&args, result[0] ? result[0] : "null");
-        else {
-          uruk_buf_puts(&args, "[");
-          for (int j = 0; j < nd; j++) {
-            if (j) uruk_buf_puts(&args, ",");
-            uruk_buf_puts(&args, result[j] ? result[j] : "null");
-          }
-          uruk_buf_puts(&args, "]");
+        uruk_buf_puts(&args, "[");
+        for (int j = 0; j < nd; j++) {
+          if (j) uruk_buf_puts(&args, ",");
+          uruk_buf_puts(&args, result[j] ? result[j] : "null");
         }
+        uruk_buf_puts(&args, "]");
         char* args_text = uruk_buf_take(&args);
         sqlite3_stmt* up = 0;
         if (sqlite3_prepare_v2(uruk_db, "UPDATE steps SET state='queued',args=?,updated_at=? WHERE id=? AND state='waiting'", -1, &up, 0) == SQLITE_OK) {
@@ -469,7 +662,8 @@ static char* uruk_weave_job_result(long long job, int* multi) {
 
 /* Execute one Weave claim. The original job input remains available through
    `input`; dependent arguments come from the step's stored predecessor
-   results. Fanout is one lease that runs every element and collects a list. */
+   results. A fanout item receives its own argument and lease; the coordinator
+   collects the completed item results into the terminal list. */
 static void uruk_run_weave_claimed(UrukClaimed* c) {
   Cell fn;
   if (!uruk_label_by_name(c->label, c->arity, &fn)) {
@@ -494,6 +688,7 @@ static void uruk_run_weave_claimed(UrukClaimed* c) {
     error = uruk_fmt("the step input is not valid JSON: %s", uf_die_last());
     goto finish;
   }
+  if (c->fanout_parent > 0) uruk_work.frozen = args;
   if (c->fanout > 1) {
     Dyn* items = uruk_as_list(args);
     if (!items) { error = uruk_strdup("weave: fanout input must be a list"); goto finish; }
@@ -513,7 +708,9 @@ static void uruk_run_weave_claimed(UrukClaimed* c) {
     ok = 1;
   } else {
     int nargs = 0;
-    if (c->vector) {
+    if (c->fanout_parent > 0) {
+      pushc(cx, args); nargs = 1;
+    } else if (c->vector) {
       Dyn* list = uruk_as_list(args);
       if (!list) { error = uruk_strdup("weave: dependent task input must be a list"); goto finish; }
       for (uint64_t i = 0; i < list->len && nargs < 64; i++) { pushc(cx, list->data[i]); nargs++; }

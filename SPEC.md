@@ -2119,8 +2119,9 @@ belong to startup, before `ret serve`; in a handler they die.
 `on` accepts a callable label or a saved Weave value and a pool name; `job`
 submits it with frozen arguments. A list argument spreads over a label's
 parameters. Saved Weaves are persisted as one step per task: dependent steps
-wait for predecessor results, fanout executes all elements under one lease
-and collects a list, and a single terminal publishes its result. Multiple
+wait for predecessor results, fanout expands into independently leased item
+steps with a coordinator that collects their results in item order, and a
+single terminal publishes its result. Multiple
 terminals produce a dictionary from `result`; showing the ticket itself
 requires an explicit projection. Tickets are maps containing the job id. The
 `status`, `result`, `events`, and `cancel` operations provide both the postfix
@@ -2164,6 +2165,12 @@ types, and supervisor flag. `nk uruk test` currently provides the disposable
 host smoke test; the complete proposal acceptance table still needs to be
 wired into that command. Complete contracts for every dynamic case remain
 implementation work.
+
+Fanout coordinators are expanded exactly once into durable child steps with
+`fanout_parent` and `item_index`. Each child has its own lease, retry, and
+recovery record; when all children finish, the coordinator stores the ordered
+result list and releases dependents. Empty inputs complete the coordinator
+with `[]`. Item-scoped `input` and claim events carry the item index.
 
 ### Isolated invocations
 

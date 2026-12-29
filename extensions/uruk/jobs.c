@@ -580,6 +580,7 @@ typedef struct UrukClaimed {
   char* input; /* the original job input for `input` in a Weave task */
   int arity;
   int kind, fanout, terminal, multi, vector;
+  long long fanout_parent, item_index;
   char task[64];
 } UrukClaimed;
 static void uruk_supervised_claim(UrukClaimed* c);
@@ -608,6 +609,7 @@ static char* uruk_random_hex(void) {
    has nothing ready (the ledger's failures are logged, not died). */
 static int uruk_job_claim(const char* pool, UrukClaimed* out) {
   memset(out, 0, sizeof(*out));
+  out->item_index = -1;
   if (!uruk_db_ok) return 0;
   long long now = uruk_now_ms();
   char* token = uruk_random_hex();
@@ -627,7 +629,7 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
   char task[64] = "";
   char spool[64] = "";
   char* sargs = 0;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT s.id,s.job_id,s.label,s.pool,s.arity,s.attempts,j.args,s.args,s.kind,s.fanout,s.terminal,s.task,j.multi,s.deps FROM steps s JOIN jobs j ON j.id=s.job_id"
+  if (sqlite3_prepare_v2(uruk_db, "SELECT s.id,s.job_id,s.label,s.pool,s.arity,s.attempts,j.args,s.args,s.kind,s.fanout,s.terminal,s.task,j.multi,s.deps,s.fanout_parent,s.item_index FROM steps s JOIN jobs j ON j.id=s.job_id"
                                   " WHERE s.state='queued' AND s.pool=?1 AND j.state IN ('queued','running') ORDER BY j.scheduled,s.id LIMIT 1",
                          -1, &q, 0) != SQLITE_OK) {
     oops = 1;
@@ -653,7 +655,9 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
     snprintf(task, sizeof(task), "%s", (const char*)sqlite3_column_text(q, 11) ?: "");
     multi = sqlite3_column_int(q, 12);
     const char* deps = (const char*)sqlite3_column_text(q, 13);
-    vector = kind == 1 && deps && strcmp(deps, "[]") != 0;
+    out->fanout_parent = sqlite3_column_int64(q, 14);
+    out->item_index = sqlite3_column_int64(q, 15);
+    vector = kind == 1 && deps && strcmp(deps, "[]") != 0 && out->fanout_parent == 0;
     const char* chosen = kind == 1 ? (step_args ? step_args : "null") : (job_args ? job_args : "null");
     sargs = uruk_strdup(chosen);
     if (!sargs) goto done;
@@ -684,8 +688,9 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
   if (sqlite3_prepare_v2(uruk_db, "INSERT INTO events(job_id,at,kind,detail) VALUES(?,?,'claimed',?)", -1, &ev, 0) != SQLITE_OK) goto done;
   sqlite3_bind_int64(ev, 1, job_id);
   sqlite3_bind_int64(ev, 2, now);
-  char detail[192];
-  if (kind == 1) snprintf(detail, sizeof(detail), "{\"pool\":\"%s\",\"attempt\":%lld,\"task\":\"%s\"}", spool, attempts + 1, task);
+  char detail[256];
+  if (kind == 1 && out->item_index >= 0) snprintf(detail, sizeof(detail), "{\"pool\":\"%s\",\"attempt\":%lld,\"task\":\"%s\",\"item\":%lld}", spool, attempts + 1, task, out->item_index);
+  else if (kind == 1) snprintf(detail, sizeof(detail), "{\"pool\":\"%s\",\"attempt\":%lld,\"task\":\"%s\"}", spool, attempts + 1, task);
   else snprintf(detail, sizeof(detail), "{\"pool\":\"%s\",\"attempt\":%lld}", spool, attempts + 1);
   sqlite3_bind_text(ev, 3, detail, -1, SQLITE_TRANSIENT);
   if (sqlite3_step(ev) != SQLITE_DONE) goto done;

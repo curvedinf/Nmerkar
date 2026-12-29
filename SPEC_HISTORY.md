@@ -42,6 +42,11 @@ new semantics or performance) are listed under the commit that made them.
   ledger access, seccomp, resource limits, and parent-death signalling.
   Deadline rollback and post-failure responsiveness are gated by
   `supervisor.sh`; scheduled jobs yield to ordinary work in the claim order.
+- **Uruk per-item fanout**: saved-Weave fanout now expands once into durable
+  child steps with independent leases and stable item indices. A coordinator
+  collects their ordered results, releases dependents, and recovers after a
+  host kill; empty inputs complete with `[]`. `fanout.sh` covers recovery and
+  item metadata in both host modes.
 - **Uruk CLI and client modules**: `nk uruk dev/build/explain/test` are
   implemented, with cached native builds, disposable-ledger smoke tests, and
   callable `.client.js` exports for reachable pure helpers.

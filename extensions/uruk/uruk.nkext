@@ -33,5 +33,6 @@ c weave.c
 c durable.c
 c http.c
 c page.c
+c supervisor.c
 c template.c
 c labels.c

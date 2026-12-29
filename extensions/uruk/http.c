@@ -19,6 +19,7 @@ typedef struct UrukHttpReq {
 typedef struct UrukResp {
   int status;
   const char* ctype;
+  char* ctype_owned;
   char* body;
   size_t len;
   char* headers;
@@ -30,6 +31,9 @@ typedef struct UrukResp {
 typedef struct UrukConn { int fd; char* buf; size_t len, cap; int timed_out; } UrukConn;
 
 static UrukResp* uruk_handle_safely(UrukHttpReq* q); /* page.c */
+static int uruk_sup_wanted(UrukHttpReq* q);
+static UrukResp* uruk_supervised_handle(UrukHttpReq* q);
+static int uruk_sup_enabled(void);
 
 #define URUK_MAX_HEADER (64u * 1024u)
 #define URUK_MAX_BODY (8u * 1024u * 1024u)
@@ -263,6 +267,7 @@ static void uruk_resp_free(UrukResp* r) {
   if (!r) return;
   free(r->body);
   free(r->headers);
+  free(r->ctype_owned);
   free(r->stream_sid);
   free(r);
 }
@@ -341,9 +346,14 @@ static void* uruk_conn_thread(void* arg) {
     atomic_fetch_add(&uruk_requests, 1);
     /* every cell this thread makes or uses is made and used inside the
        region; the response that leaves it is the host's own memory */
-    uruk_gc_enter();
-    UrukResp* r = uruk_handle_safely(&req);
-    uruk_gc_leave();
+    UrukResp* r;
+    if (uruk_sup_wanted(&req)) {
+      r = uruk_supervised_handle(&req);
+    } else {
+      uruk_gc_enter();
+      r = uruk_handle_safely(&req);
+      uruk_gc_leave();
+    }
     if (r->stream) {
       /* the event stream owns the connection until the client goes away */
       uruk_stream_conn(cn->fd, r);
@@ -378,7 +388,7 @@ static void op_uruk_serve(Ctx* cx) {
   uf_ext_send_register(uruk_ext_send);
   uruk_users_init();
   if (!uruk_nroutes) uruk_fail("serve: nothing to serve — register a page or an api before `ret serve`");
-  if (getenv("URUK_DB")) {
+  if (getenv("URUK_DB") || uruk_sup_enabled()) {
     uruk_jobs_boot();
     uruk_store_load();
   }

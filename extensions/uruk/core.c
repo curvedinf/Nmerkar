@@ -477,6 +477,15 @@ struct UrukReq {
 };
 static _Thread_local UrukReq* uruk_req = 0;
 
+/* The optional per-invocation supervisor is implemented in supervisor.c.
+   These hooks are inert in the ordinary trusted-host path. */
+static int uruk_supervisor_child = 0;
+static int uruk_supervisor_worker = 0;
+static void uruk_sup_worker_result(int ok, const char* result, const char* error, int cancelled);
+static void uruk_sup_save_req(UrukReq* r);
+static void uruk_sup_note_shown(int shown);
+static void uruk_sup_defer(void);
+
 static void uruk_worker_read(Ctx* cx, Cell in, Cell opc); /* jobs.c */
 
 /* die inside a request: the message is kept for the response. A handler's

@@ -183,7 +183,7 @@ fn write_deployment_manifest(compiled: &Compiled, input: &str, output: Option<&s
     let path = output
         .map(|out| format!("{}.uruk.json", out))
         .unwrap_or_else(|| format!("{}.uruk.json", input));
-    let mut json = String::from("{\"contract\":1,\"policy\":\"uruk-pure\",\"capabilities\":{\"deny\":[\"fs.*\",\"proc\",\"ffi.import\",\"raw.*\",\"host.argv\"],\"allow\":[\"ffi.use\"],\"modules\":[\"uruk\"]},\"models\":[");
+    let mut json = String::from("{\"contract\":1,\"supervisor\":true,\"policy\":\"uruk-pure\",\"capabilities\":{\"deny\":[\"fs.*\",\"proc\",\"ffi.import\",\"raw.*\",\"host.argv\"],\"allow\":[\"ffi.use\"],\"modules\":[\"uruk\"]},\"models\":[");
     if let Some(plan) = &compiled.program.uruk {
         for (index, model) in plan.models.iter().enumerate() {
             if index > 0 { json.push(','); }
@@ -257,6 +257,7 @@ fn cmd_dev(args: &[String]) -> Result<(), Diagnostic> {
     }
     let status = Command::new(&bins)
         .env("NK_CAP_CEILING", "")
+        .env("URUK_SUPERVISOR", "1")
         .status()
         .map_err(|e| error("uruk", format!("cannot run {}: {}", bins.display(), e)))?;
     std::process::exit(status.code().unwrap_or(1));
@@ -278,6 +279,7 @@ fn cmd_test(args: &[String]) -> Result<(), Diagnostic> {
         .env("URUK_DB", &db)
         .env("URUK_POOLS", "default:1")
         .env("NK_CAP_CEILING", "")
+        .env("URUK_SUPERVISOR", "1")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

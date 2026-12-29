@@ -1,0 +1,43 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/notes/:id" editor page
+"/api/note/:id" note api
+"/api/ping" ping api
+"/api/shell" shellapi api
+ret serve
+
+editor: id!
+  id "Note.text" read text! show
+  updateText action
+  grow action
+  "<form onSubmit={updateText}><textarea name='draft'>{text}</textarea></form>"
+  ret html
+
+note: id!
+  id "Note.text" read text! show
+  ret
+
+ping:
+  "pong" pong! show
+  ret
+
+shellapi:
+  ["echo" "hi"] shell consume consume consume
+  ret
+
+updateText: id! draft!
+  id "Note.text" draft write
+  1 indexNote "default" on job consume
+  1 spinbody while
+  ret
+
+indexNote: n!
+  ret n
+
+spinbody: ret
+
+grow: id! draft!
+  id "Note.text" draft write
+  1000000 8 array consume
+  ret

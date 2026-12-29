@@ -2082,9 +2082,9 @@ directories are no longer read.
 **Uruk** is the first extension (`extensions/uruk`, loaded with
 `use "uruk"`): a native HTTP host in which a Nmerkar program is a web
 application. This section specifies the host as it stands. The proposal
-(`extensions/uruk/Nmerkar-Uruk.md`) goes further: the full per-invocation OS
-supervisor, per-item durable fanout leases, and some dynamic boundary cases
-remain implementation work.
+(`extensions/uruk/Nmerkar-Uruk.md`) goes further: per-item durable fanout
+leases, complete dynamic boundary cases, and deployment hardening such as a
+prestarted process pool and separate OS identities remain implementation work.
 
 ### The ops
 
@@ -2159,9 +2159,32 @@ expressions, missing/ambiguous/extra form controls, and argument-count
 mismatches — are compile-time diagnostics. Dynamic registrations still require host validation. The `nk uruk
 dev/build/explain/test` commands are implemented; builds also emit a
 `.client.js` module containing only reachable pure helpers and a `.uruk.json`
-deployment manifest with the pure policy, routes, models, actions, and
-parameter types. The full per-invocation sandbox supervisor and complete
-contracts for every dynamic case remain implementation work.
+deployment manifest with the pure policy, routes, models, actions, parameter
+types, and supervisor flag. `nk uruk test` currently provides the disposable
+host smoke test; the complete proposal acceptance table still needs to be
+wired into that command. Complete contracts for every dynamic case remain
+implementation work.
+
+### Isolated invocations
+
+Set `URUK_SUPERVISOR=1` to run application requests and worker claims in
+single-invocation child processes; `nk uruk dev` and `nk uruk test` enable it
+automatically. The trusted parent retains the HTTP listener, sessions, and
+ledger writers. Children receive a clean environment, closed inherited
+descriptors other than the ledger/WAL/SHM files, `PRAGMA query_only=ON`, an
+empty runtime capability ceiling, resource limits, a Linux seccomp policy,
+and parent-death signalling. Results and staged writes/jobs cross through
+bounded shared memory; the parent validates and commits them. Scheduled jobs
+are marked in the ledger and ordinary work is claimed first, preventing timer
+backlogs from starving requests.
+
+`URUK_SUPERVISOR_TIMEOUT_MS`, `URUK_SUPERVISOR_MEMORY_BYTES`, and
+`URUK_SUPERVISOR_CPU_SECONDS` bound wall time, address space, and CPU time;
+`URUK_SUPERVISOR_DEBUG=1` retains child diagnostics. A timeout kills the
+invocation without committing its staged work, and the next request starts
+with fresh process state. The current deployment model uses the existing OS
+identity with seccomp and no-new-privileges; separate OS identities and a
+prestarted process pool remain deployment work.
 
 ### Exact integers at the browser boundary
 

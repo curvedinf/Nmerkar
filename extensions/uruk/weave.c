@@ -205,12 +205,19 @@ static int uruk_weave_column(const char* table, const char* column, const char* 
 static int uruk_weave_boot(void) {
   return uruk_weave_column("jobs", "kind", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("jobs", "multi", "INTEGER NOT NULL DEFAULT 0") &&
+         uruk_weave_column("jobs", "scheduled", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("steps", "kind", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("steps", "task", "TEXT") &&
          uruk_weave_column("steps", "args", "TEXT") &&
          uruk_weave_column("steps", "deps", "TEXT") &&
          uruk_weave_column("steps", "fanout", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("steps", "terminal", "INTEGER NOT NULL DEFAULT 0");
+}
+
+static void uruk_weave_idem(void* ptr, const char* pool, const char* args_json,
+                            long long uid, UrukReq* r, char* idem) {
+  UrukWeavePlan* p = (UrukWeavePlan*)ptr;
+  uruk_job_idem(p->idem_label, pool, args_json, uid, r, idem);
 }
 
 /* Insert a graph and all of its task rows in one transaction. */

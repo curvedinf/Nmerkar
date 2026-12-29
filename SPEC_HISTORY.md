@@ -36,6 +36,12 @@ new semantics or performance) are listed under the commit that made them.
   validate known types even without a contract version. Multi-field durable
   rows commit every field, and staged jobs share the action transaction even
   when model rows are process-memory only.
+- **Uruk invocation supervisor**: `URUK_SUPERVISOR=1` (also enabled by `nk
+  uruk dev/test`) runs requests and worker claims in single-invocation
+  children with clean environments, bounded shared-memory commits, read-only
+  ledger access, seccomp, resource limits, and parent-death signalling.
+  Deadline rollback and post-failure responsiveness are gated by
+  `supervisor.sh`; scheduled jobs yield to ordinary work in the claim order.
 - **Uruk CLI and client modules**: `nk uruk dev/build/explain/test` are
   implemented, with cached native builds, disposable-ledger smoke tests, and
   callable `.client.js` exports for reachable pure helpers.

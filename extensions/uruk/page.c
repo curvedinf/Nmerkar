@@ -154,7 +154,10 @@ static void op_uruk_action(Ctx* cx) {
   pthread_mutex_lock(&uruk_mu);
   int state = 0; /* 1 = the same label is exposed, 2 = another label holds the name */
   for (int i = 0; i < uruk_nactions && !state; i++) {
-    if (!strcmp(uruk_actions[i]->name, name)) state = uruk_actions[i]->fn.i == fn.i ? 1 : 2;
+    if (!strcmp(uruk_actions[i]->name, name)) {
+      const char* other = uf_fn(uruk_actions[i]->fn)->nm;
+      state = !strcmp(other, f->nm) ? 1 : 2;
+    }
   }
   int full = uruk_nactions >= 1024;
   pthread_mutex_unlock(&uruk_mu);
@@ -277,6 +280,7 @@ static Cell uruk_param_cell(UrukReq* r, const char* s) {
   return uruk_req_str(r, s);
 }
 static void uruk_req_clear(UrukReq* r) {
+  if (uruk_supervisor_child) uruk_sup_save_req(r);
   for (int i = 0; i < r->nbinds; i++) { free(r->binds[i].name); free(r->binds[i].error); }
   for (int i = 0; i < r->nwrites; i++) uruk_value_clear(&r->writes[i].v);
   uruk_jobs_discard_req(r);
@@ -321,6 +325,7 @@ static void uruk_req_begin(UrukReq* r, UrukHttpReq* q, UrukRoute* rt) {
 /* close a request. `shown`: it succeeded, so what it read was shown to the
    principal and becomes the revision the session tracks. */
 static void uruk_req_end(UrukReq* r, int shown) {
+  if (uruk_supervisor_child) uruk_sup_note_shown(shown);
   if (r->sess && shown) uruk_session_merge(r->sess, r->seen, r->nseen);
   uruk_session_unref(r->sess);
   UF_UNPROTECT();
@@ -791,6 +796,12 @@ static UrukResp* uruk_do_action(UrukHttpReq* q, const char* name) {
         free(why);
         uruk_req_end(&r, 0);
       } else {
+        if (uruk_supervisor_child) {
+          /* The parent validates and commits the staged writes and jobs. */
+          uruk_sup_defer();
+          uruk_req_end(&r, 0);
+          return uruk_json_response(200, "{}");
+        }
         char* why = 0;
         int changed = 0;
         int status = 0;

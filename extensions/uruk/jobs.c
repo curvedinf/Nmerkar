@@ -32,7 +32,7 @@ static int uruk_weave_boot(void);
 static void* uruk_weave_plan_build(Cell weave, char* err, size_t errn);
 static void uruk_weave_plan_free(void* plan);
 static long long uruk_weave_job_submit(void* plan, const char* pool, const char* args_json,
-                                       long long uid, UrukReq* r, char* err, size_t errn);
+                                       long long uid, const char* scope, UrukReq* r, char* err, size_t errn);
 static int uruk_weave_after_finish(long long job, long long step);
 static char* uruk_weave_job_result(long long job, int* multi);
 static int uruk_ext_send(Ctx* cx, int64_t mid);
@@ -125,6 +125,7 @@ static const char* URUK_LEDGER_SCHEMA =
     " error TEXT,"
     " cancel_requested INTEGER NOT NULL DEFAULT 0,"
     " uid INTEGER NOT NULL,"
+    " scope TEXT NOT NULL DEFAULT '',"
     " attempts INTEGER NOT NULL DEFAULT 0,"
     " created_at INTEGER NOT NULL,"
     " updated_at INTEGER NOT NULL,"
@@ -233,19 +234,24 @@ static Cell uruk_target_new(Cell fn, const char* pool) {
    stream carries it so a client can find the binding to patch. One small
    string per distinct job shown, for the process's life. */
 #define URUK_BOUND 512
-static struct { long long job; char* name; } uruk_bound[URUK_BOUND];
+static struct { long long job; char* name; char* scope; } uruk_bound[URUK_BOUND];
 static int uruk_nbound;
 static pthread_mutex_t uruk_bound_mu = PTHREAD_MUTEX_INITIALIZER;
-static void uruk_bound_set(long long job, const char* name) {
+static void uruk_bound_set(long long job, const char* name, const char* scope) {
   pthread_mutex_lock(&uruk_bound_mu);
   int at = -1;
   for (int i = 0; i < uruk_nbound; i++)
     if (uruk_bound[i].job == job) at = i;
   if (at < 0 && uruk_nbound < URUK_BOUND) at = uruk_nbound++;
   if (at >= 0) {
+    char merged[16384];
+    merged[0] = 0;
+    uruk_scope_merge_into(uruk_bound[at].scope ? uruk_bound[at].scope : "", scope ? scope : "", merged, sizeof merged);
     free(uruk_bound[at].name);
+    free(uruk_bound[at].scope);
     uruk_bound[at].job = job;
     uruk_bound[at].name = uruk_strdup(name);
+    uruk_bound[at].scope = uruk_strdup(merged);
   }
   pthread_mutex_unlock(&uruk_bound_mu);
 }
@@ -416,9 +422,23 @@ static int uruk_jobs_boot(void) {
   }
   sqlite3_busy_timeout(uruk_db, 5000);
   char* err = 0;
-  if (sqlite3_exec(uruk_db, "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;", 0, 0, &err) != SQLITE_OK ||
-      sqlite3_exec(uruk_db, URUK_LEDGER_SCHEMA, 0, 0, &err) != SQLITE_OK ||
-      !uruk_weave_boot()) {
+  int schema_ok = sqlite3_exec(uruk_db, "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;", 0, 0, &err) == SQLITE_OK &&
+                  sqlite3_exec(uruk_db, URUK_LEDGER_SCHEMA, 0, 0, &err) == SQLITE_OK;
+  if (schema_ok) {
+    /* Existing ledgers predate the per-job authorization scope. Add it once;
+       a fresh schema already has the column, which is not an error. */
+    char* mig = 0;
+    if (sqlite3_exec(uruk_db, "ALTER TABLE jobs ADD COLUMN scope TEXT NOT NULL DEFAULT ''", 0, 0, &mig) != SQLITE_OK) {
+      if (!mig || !strstr(mig, "duplicate column name")) {
+        sqlite3_free(err);
+        err = mig;
+        mig = 0;
+        schema_ok = 0;
+      }
+    }
+    sqlite3_free(mig);
+  }
+  if (!schema_ok || !uruk_weave_boot()) {
     uruk_log("jobs: cannot prepare the ledger %s: %s", path, err ? err : sqlite3_errmsg(uruk_db));
     sqlite3_free(err);
     sqlite3_close(uruk_db);
@@ -553,7 +573,7 @@ static void uruk_job_idem(const char* label, const char* pool, const char* args_
    step and its first event, in one transaction. Answers the job id, 0 on
    failure (the reason in `err`). The caller keeps the bound strings alive
    for the call. */
-static long long uruk_job_submit_ex(const char* label, int arity, const char* pool, const char* args_json, long long uid, const char* idem, char* err, size_t errn, int scheduled) {
+static long long uruk_job_submit_ex(const char* label, int arity, const char* pool, const char* args_json, long long uid, const char* scope, const char* idem, char* err, size_t errn, int scheduled) {
   if (!uruk_jobs_need()) {
     snprintf(err, errn, "the jobs ledger is unavailable (see the log)");
     return 0;
@@ -576,15 +596,16 @@ static long long uruk_job_submit_ex(const char* label, int arity, const char* po
   sqlite3_finalize(find);
   find = 0;
   if (URUK_TX_BEGIN() != SQLITE_OK) goto fail;
-  if (sqlite3_prepare_v2(uruk_db, "INSERT INTO jobs(idem,label,pool,args,state,uid,created_at,updated_at,scheduled) VALUES(?,?,?,?,'queued',?,?,?,?)", -1, &ins, 0) != SQLITE_OK) goto fail;
+  if (sqlite3_prepare_v2(uruk_db, "INSERT INTO jobs(idem,label,pool,args,state,uid,scope,created_at,updated_at,scheduled) VALUES(?,?,?,?,'queued',?,?,?,?,?)", -1, &ins, 0) != SQLITE_OK) goto fail;
   sqlite3_bind_text(ins, 1, idem, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 2, label, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 3, pool, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 4, args_json, -1, SQLITE_STATIC);
   sqlite3_bind_int64(ins, 5, uid);
-  sqlite3_bind_int64(ins, 6, now);
+  sqlite3_bind_text(ins, 6, scope ? scope : "", -1, SQLITE_STATIC);
   sqlite3_bind_int64(ins, 7, now);
-  sqlite3_bind_int(ins, 8, scheduled);
+  sqlite3_bind_int64(ins, 8, now);
+  sqlite3_bind_int(ins, 9, scheduled);
   if (sqlite3_step(ins) != SQLITE_DONE) goto fail;
   id = sqlite3_last_insert_rowid(uruk_db);
   if (sqlite3_prepare_v2(uruk_db, "INSERT INTO steps(job_id,seq,label,pool,arity,state,created_at,updated_at) VALUES(?,1,?,?,?,'queued',?,?)", -1, &step, 0) != SQLITE_OK) goto fail;
@@ -620,8 +641,8 @@ fail:
   URUK_TX_UNLOCK();
   return 0;
 }
-static long long uruk_job_submit(const char* label, int arity, const char* pool, const char* args_json, long long uid, const char* idem, char* err, size_t errn) {
-  return uruk_job_submit_ex(label, arity, pool, args_json, uid, idem, err, errn, 0);
+static long long uruk_job_submit(const char* label, int arity, const char* pool, const char* args_json, long long uid, const char* scope, const char* idem, char* err, size_t errn) {
+  return uruk_job_submit_ex(label, arity, pool, args_json, uid, scope, idem, err, errn, 0);
 }
 
 /* ================= claim, finish, retry, cancel ================= */
@@ -967,7 +988,7 @@ static int uruk_job_cancel(long long job, long long uid, char* err, size_t errn)
   long long owner = sqlite3_column_int64(q, 1);
   sqlite3_finalize(q);
   q = 0;
-  if (uid > 0 && owner != uid) {
+  if (uid <= 0 || owner != uid) {
     snprintf(err, errn, "job %lld is not yours", job);
     goto done;
   }
@@ -1022,7 +1043,7 @@ done:
 /* ================= reading a job ================= */
 typedef struct UrukJobInfo {
   int state;
-  long long id, attempts;
+  long long id, attempts, uid;
   char* label;
   char* pool;
   char* result; /* JSON text, the job's result when done */
@@ -1049,7 +1070,7 @@ static int uruk_job_info(long long id, UrukJobInfo* out) {
   int ok = 0;
   URUK_TX_LOCK();
   sqlite3_stmt* q = 0;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT state,label,pool,result,error,attempts,cancel_requested,multi FROM jobs WHERE id=?", -1, &q, 0) == SQLITE_OK) {
+  if (sqlite3_prepare_v2(uruk_db, "SELECT state,label,pool,result,error,attempts,cancel_requested,multi,uid FROM jobs WHERE id=?", -1, &q, 0) == SQLITE_OK) {
     sqlite3_bind_int64(q, 1, id);
     if (sqlite3_step(q) == SQLITE_ROW) {
       out->state = uruj_state((const char*)sqlite3_column_text(q, 0));
@@ -1060,6 +1081,7 @@ static int uruk_job_info(long long id, UrukJobInfo* out) {
       out->attempts = sqlite3_column_int64(q, 5);
       out->cancel_requested = sqlite3_column_int(q, 6);
       out->multi = sqlite3_column_int(q, 7);
+      out->uid = sqlite3_column_int64(q, 8);
       out->id = id;
       ok = 1;
     }
@@ -1067,6 +1089,46 @@ static int uruk_job_info(long long id, UrukJobInfo* out) {
   sqlite3_finalize(q);
   URUK_TX_UNLOCK();
   return ok;
+}
+/* a ticket is an application value, not a capability. Every read of a real
+   job must therefore be bound to the authenticated request that owns the
+   job; a forged {__uruk_job:id} map must not become a cross-principal read. */
+static void uruk_ticket_require_owner(long long id, const char* op) {
+  UrukReq* r = uruk_req;
+  if (!r || r->uid <= 0) uruk_fail("%s: ticket operations need an authenticated request", op);
+  UrukJobInfo ji;
+  if (!uruk_job_info(id, &ji)) uruk_fail("%s: no job %lld in the ledger", op, id);
+  int ok = ji.uid == r->uid;
+  uruk_job_info_free(&ji);
+  if (!ok) uruk_fail("%s: job %lld is not yours", op, id);
+}
+/* a ticket shown on a page also carries that page's current request scope, so
+   a later stream for the page can recheck the rows it actually mounted. */
+static void uruk_job_merge_scope(long long id, const char* scope) {
+  if (!uruk_db_ok || !scope || !*scope) return;
+  char old[16384], merged[16384];
+  old[0] = 0;
+  URUK_TX_LOCK();
+  sqlite3_stmt* q = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT scope FROM jobs WHERE id=?", -1, &q, 0) == SQLITE_OK) {
+    sqlite3_bind_int64(q, 1, id);
+    if (sqlite3_step(q) == SQLITE_ROW) {
+      const char* text = (const char*)sqlite3_column_text(q, 0);
+      if (text) snprintf(old, sizeof old, "%s", text);
+    }
+  }
+  sqlite3_finalize(q);
+  uruk_scope_merge_into(old, scope, merged, sizeof merged);
+  if (strcmp(old, merged)) {
+    sqlite3_stmt* up = 0;
+    if (sqlite3_prepare_v2(uruk_db, "UPDATE jobs SET scope=? WHERE id=?", -1, &up, 0) == SQLITE_OK) {
+      sqlite3_bind_text(up, 1, merged, -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64(up, 2, id);
+      sqlite3_step(up);
+    }
+    sqlite3_finalize(up);
+  }
+  URUK_TX_UNLOCK();
 }
 
 /* a Cell as JSON text, contained: the caller protects the cell. 0 when it
@@ -1560,7 +1622,7 @@ static void* uruk_sched_loop(void* arg) {
       const char* lname = uruk_name_intern(label);
       char err[256] = "";
       int skip = uruk_schedule_backlogged(label, pool);
-      long long id = skip ? 0 : uruk_job_submit_ex(lname ? lname : label, arity, pool, "null", 0, idem, err, sizeof(err), 1);
+      long long id = skip ? 0 : uruk_job_submit_ex(lname ? lname : label, arity, pool, "null", 0, "", idem, err, sizeof(err), 1);
       /* advance the schedule whatever happened (a failing ledger must not
          spin): missed firings are skipped, the next is in the future */
       long long next = fire + interval;
@@ -1741,6 +1803,8 @@ static void op_uruk_job(Ctx* cx) {
   if (uruk_supervisor_worker) uruk_fail("job: a worker step cannot submit a nested job");
   uruk_sup_require_channel(URUK_SUP_OP_JOB, "job");
   UrukReq* r = uruk_req;
+  char scope[16384];
+  uruk_req_scope_into(r, scope, sizeof scope);
   Cell target = pop(cx), args = pop(cx);
   UF_PROTECT((void**)(void*)&args.i);
   UF_PROTECT((void**)(void*)&target.i);
@@ -1788,6 +1852,7 @@ static void op_uruk_job(Ctx* cx) {
       s->label = uruk_strdup("weave");
       s->pool = uruk_strdup(pool);
       s->args = args_json;
+      s->scope = uruk_strdup(scope);
       s->arity = 0;
       s->idem[0] = 0;
       s->weave = plan;
@@ -1804,7 +1869,7 @@ static void op_uruk_job(Ctx* cx) {
       uruk_fail("job: the jobs ledger is unavailable (see the log)");
     }
     char submit_error[256] = "";
-    long long id = uruk_weave_job_submit(plan, pool, args_json, uid, r, submit_error, sizeof(submit_error));
+    long long id = uruk_weave_job_submit(plan, pool, args_json, uid, scope, r, submit_error, sizeof(submit_error));
     free(args_json);
     uruk_weave_plan_free(plan);
     UF_UNPROTECT();
@@ -1856,6 +1921,7 @@ static void op_uruk_job(Ctx* cx) {
     s->label = uruk_strdup(f->nm);
     s->pool = uruk_strdup(pool);
     s->args = args_json;
+    s->scope = uruk_strdup(scope);
     s->arity = f->ar;
     s->weave = 0;
     snprintf(s->idem, sizeof(s->idem), "%s", idem);
@@ -1871,7 +1937,7 @@ static void op_uruk_job(Ctx* cx) {
     uruk_fail("job: the jobs ledger is unavailable (see the log)");
   }
   char err[256] = "";
-  long long id = uruk_job_submit(f->nm, f->ar, pool, args_json, uid, idem, err, sizeof(err));
+  long long id = uruk_job_submit(f->nm, f->ar, pool, args_json, uid, scope, idem, err, sizeof(err));
   free(args_json);
   UF_UNPROTECT();
   UF_UNPROTECT();
@@ -1965,6 +2031,7 @@ static void op_uruk_status(Ctx* cx) {
     return;
   }
   if (!uruk_jobs_need()) uruk_fail("status: the jobs ledger is unavailable");
+  uruk_ticket_require_owner(id, "status");
   UrukJobInfo ji;
   if (!uruk_job_info(id, &ji)) uruk_fail("status: no job %lld in the ledger", id);
   pushc(cx, uruk_str(UJ_NAME[ji.state]));
@@ -2003,6 +2070,7 @@ static void op_uruk_result(Ctx* cx) {
   long long id = uruk_ticket_of(t, "result");
   if (!id) uruk_fail("result: the ticket is provisional — its action has not committed");
   if (!uruk_jobs_need()) uruk_fail("result: the jobs ledger is unavailable");
+  uruk_ticket_require_owner(id, "result");
   long long deadline = uruk_now_ms() + uruk_wait_ms();
   for (;;) {
     UrukJobInfo ji;
@@ -2067,6 +2135,7 @@ static void op_uruk_events(Ctx* cx) {
   long long id = uruk_ticket_of(t, "events");
   if (!id) uruk_fail("events: the ticket is provisional — its action has not committed");
   if (!uruk_jobs_need()) uruk_fail("events: the jobs ledger is unavailable");
+  uruk_ticket_require_owner(id, "events");
   Dyn* d = uf_dyn_new(16);
   Cell lc = uf_mkp(d);
   UF_PROTECT((void**)(void*)&lc.i);
@@ -2151,6 +2220,10 @@ static int uruk_job_show_resolve(UrukReq* r, Ctx* cx, Cell v, UrukBinding* b) {
     return 1;
   }
   if (!uruk_jobs_need()) uruk_fail("show: the jobs ledger is unavailable");
+  uruk_ticket_require_owner(id, "show");
+  char scope[16384];
+  uruk_req_scope_into(r, scope, sizeof scope);
+  uruk_job_merge_scope(id, scope);
   UrukJobInfo ji;
   if (!uruk_job_info(id, &ji)) uruk_fail("show: no job %lld in the ledger", id);
   if (ji.state == UJ_DONE) {
@@ -2191,7 +2264,7 @@ static int uruk_job_show_resolve(UrukReq* r, Ctx* cx, Cell v, UrukBinding* b) {
   }
   b->pending = 1;
   b->jobid = id;
-  uruk_bound_set(id, b->name);
+  uruk_bound_set(id, b->name, scope);
   uruk_job_info_free(&ji);
   return 1;
 }
@@ -2226,8 +2299,8 @@ static int uruk_jobs_commit_req(UrukReq* r) {
     UrukJobSub* s = &r->subs[i];
     char err[256] = "";
     long long id = s->weave
-      ? uruk_weave_job_submit(s->weave, s->pool, s->args, r->uid, r, err, sizeof(err))
-      : uruk_job_submit(s->label, s->arity, s->pool, s->args, r->uid, s->idem, err, sizeof(err));
+      ? uruk_weave_job_submit(s->weave, s->pool, s->args, r->uid, s->scope, r, err, sizeof(err))
+      : uruk_job_submit(s->label, s->arity, s->pool, s->args, r->uid, s->scope, s->idem, err, sizeof(err));
     if (!id) {
       uruk_log("jobs: the action's submission of '%s' failed: %s", s->label, err);
       failed = 1;
@@ -2235,8 +2308,9 @@ static int uruk_jobs_commit_req(UrukReq* r) {
     free(s->label);
     free(s->pool);
     free(s->args);
+    free(s->scope);
     uruk_weave_plan_free(s->weave);
-    s->label = s->pool = s->args = 0;
+    s->label = s->pool = s->args = s->scope = 0;
     s->weave = 0;
   }
   r->nsubs = 0;
@@ -2350,8 +2424,10 @@ static int uruk_stream_next(long long uid, long long* cursor, UrukBuf* b) {
   long long eid = 0, job = 0, at = 0;
   char kind[64] = "?";
   URUK_TX_LOCK();
+  char scope[16384];
+  scope[0] = 0;
   sqlite3_stmt* q = 0;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT e.id,e.job_id,e.kind,e.at FROM events e JOIN jobs j ON j.id=e.job_id WHERE e.id>?1 AND j.uid=?2 ORDER BY e.id LIMIT 1", -1, &q, 0) == SQLITE_OK) {
+  if (sqlite3_prepare_v2(uruk_db, "SELECT e.id,e.job_id,e.kind,e.at,j.scope FROM events e JOIN jobs j ON j.id=e.job_id WHERE e.id>?1 AND j.uid=?2 ORDER BY e.id LIMIT 1", -1, &q, 0) == SQLITE_OK) {
     sqlite3_bind_int64(q, 1, *cursor);
     sqlite3_bind_int64(q, 2, uid);
     if (sqlite3_step(q) == SQLITE_ROW) {
@@ -2359,11 +2435,16 @@ static int uruk_stream_next(long long uid, long long* cursor, UrukBuf* b) {
       job = sqlite3_column_int64(q, 1);
       snprintf(kind, sizeof(kind), "%s", (const char*)sqlite3_column_text(q, 2));
       at = sqlite3_column_int64(q, 3);
+      const char* text = (const char*)sqlite3_column_text(q, 4);
+      if (text) snprintf(scope, sizeof scope, "%s", text);
     }
   }
   sqlite3_finalize(q);
   URUK_TX_UNLOCK();
   if (!eid) return 0;
+  /* publication is a fresh authorization decision, not a property of the
+     connection that happened to be open when the job was submitted. */
+  if (!uruk_scope_authorized(uid, scope)) return -1;
   UrukJobInfo ji;
   int known = uruk_job_info(job, &ji);
   UrukBuf f;

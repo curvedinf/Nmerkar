@@ -357,7 +357,13 @@ struct UrukModel {
    successful request leaves in the session. `at_start` is the revision
    when the request began, the one the principal was shown; a write runs
    against it. */
-typedef struct UrukSeen { UrukModel* m; long long id; long long revision; long long at_start; } UrukSeen;
+typedef struct UrukSeen {
+  UrukModel* m;
+  long long id;
+  long long revision;
+  long long at_start;
+  int current; /* read or written by this request, not merely inherited from the session */
+} UrukSeen;
 
 /* ================= routes and actions ================= */
 typedef struct UrukRoute {
@@ -443,7 +449,7 @@ static _Thread_local int uruk_db_external_tx;
    the ledger only when the action's transaction commits (Nmerkar-Uruk.md
    "Worker calls, schedules and writes": a rollback discards both) */
 #define URUK_REQ_SUBS 32
-typedef struct UrukJobSub { char* label; char* pool; char* args; int arity; char idem[33]; void* weave; } UrukJobSub;
+typedef struct UrukJobSub { char* label; char* pool; char* args; char* scope; int arity; char idem[33]; void* weave; } UrukJobSub;
 typedef struct UrukBinding { char* name; Cell v; int pending; char* error; long long jobid; } UrukBinding;
 typedef struct UrukWrite { UrukModel* m; int field; long long id; long long expected; UrukValue v; } UrukWrite;
 struct UrukReq {

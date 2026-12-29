@@ -1,0 +1,46 @@
+; holdgrammar — acceptance row 15: spelling returns 2, grammar is held, the
+; note stays editable, and releasing grammar with 1 publishes the total 3.
+; This fixture is run without the invocation supervisor so the shared release
+; flag is visible to the worker threads in the same process.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 release!
+
+spellcount: text!
+  ret 2 strict
+gramwait: ret release 1 structural_not_equal loose
+gramstep: ret
+gramcount: n!
+  gramwait gramstep while
+  ret 1 strict
+"spelling" spellcount worker
+"grammar" gramcount worker
+
+weave
+  source:
+    ret input
+  spelling: source!
+    ret source "spelling" read
+  grammar: spelling!
+    ret spelling "grammar" read
+  total: spelling! grammar!
+    ret spelling loose grammar loose add strict
+save proofread!
+
+"/notes/:id" editor page
+ret serve
+
+editor: id!
+  id "Note.text" read text! show
+  text proofread "default" on job issues! show
+  saveText action
+  releaseGrammar action
+  "<form onSubmit={saveText}><textarea name='draft'>{text}</textarea><button>Save</button></form><output pending='Checking'>{issues}</output>"
+  ret html
+
+saveText: id! draft!
+  ret id "Note.text" draft write
+
+releaseGrammar: id!
+  1 release!
+  ret

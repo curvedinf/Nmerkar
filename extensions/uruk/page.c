@@ -316,7 +316,10 @@ static void uruk_req_begin(UrukReq* r, UrukHttpReq* q, UrukRoute* rt) {
     pthread_mutex_lock(&uruk_mu);
     r->nseen = s->nseen;
     memcpy(r->seen, s->seen, sizeof(r->seen));
-    for (int i = 0; i < r->nseen; i++) r->seen[i].at_start = r->seen[i].revision;
+    for (int i = 0; i < r->nseen; i++) {
+      r->seen[i].at_start = r->seen[i].revision;
+      r->seen[i].current = 0;
+    }
     pthread_mutex_unlock(&uruk_mu);
     if (u) {
       r->uid = u->id;

@@ -1,6 +1,14 @@
 # Extensions system + Uruk framework
 
-## Active session objective — 2026-12-28 (resumed)
+## Active session objective — 2026-12-29 (review remediation)
+
+- **Objective:** resolve the independent Uruk review findings U-1 through U-7 and make every GitHub Actions workflow pass, including the Uruk gates where applicable.
+- **Acceptance authority:** `extensions/uruk/Nmerkar-Uruk.md`, `SPEC.md`, and the repository gates in `AGENTS.md`; no acceptance may be weakened.
+- **Current candidate:** work directly on `main` at `ec0a565`; publication to `origin/main` was already authorized for this project, but the pre-commit security gate still applies.
+- **Status:** implemented the pure/supervised build artifact, per-job authorization scope and ticket ownership checks, revocation and held-grammar acceptance coverage, the SPEC store/owner updates, the browser cleanup, Rust 1.70 compatibility, the macOS `usleep` portability fix, and the GNU `tr` adaptation. Local Uruk acceptance, compiler unit tests, snapshots, runtime/conformance/package gates, Unix QC, transpiler gates, GNU gates, and JS parity pass. The candidate is staged; an unrelated unstaged `README.md` modification was left untouched.
+- **Next concrete action:** commit and push, then confirm the GitHub Actions runs for the pushed commit.
+
+## Prior session objective — 2026-12-28 (resumed)
 
 - **Objective:** implement all features in `extensions/uruk/Nmerkar-Uruk.md`.
 - **Acceptance authority:** that proposal, especially “Implementation and acceptance”, plus the repository gates in `AGENTS.md`.

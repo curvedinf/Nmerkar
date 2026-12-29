@@ -1,0 +1,44 @@
+; ticketauth — a forged {__uruk_job:id} map must not become a cross-principal
+; read through any ticket operation. Alice creates a job; Bob tries each
+; ticket operation with Alice's id and must be refused.
+use "uruk"
+0 leaked!
+"/api" make api
+"/steal" stealpage page
+ret serve
+
+measure: text!
+  ret text length
+
+make:
+  "hello" measure "default" on job t!
+  t result r! show
+  t status st! show
+  t events evs! show
+  ret
+
+stealpage:
+  leaked l! show
+  stealStatus action
+  stealEvents action
+  stealResult action
+  stealShow action
+  "<p>{l}</p>"
+  ret html
+
+stealStatus: t!
+  t status st!
+  ret
+
+stealEvents: t!
+  t events evs!
+  ret
+
+stealResult: t!
+  t result r!
+  r leaked!
+  ret
+
+stealShow: t!
+  t show
+  ret

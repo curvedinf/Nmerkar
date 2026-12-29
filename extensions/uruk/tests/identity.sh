@@ -24,8 +24,8 @@ bad() { printf '  FAIL  %s\n      %s\n' "$1" "$2"; fail=$((fail + 1)); }
 check() { if [ "$3" = "$1" ]; then ok "$2"; else bad "$2" "got '$3', want '$1'"; fi; }
 
 if [ "$(id -u)" -eq 0 ]; then
-  echo "  --    unprivileged refusal checks skipped (running as root; the setuid path needs a separate integration environment)"
-  exit 0
+  echo "  --    unprivileged refusal checks unverified (running as root; the setuid path needs a separate integration environment)"
+  exit 1
 fi
 if command -v fuser >/dev/null 2>&1; then fuser -k "$PORT/tcp" >/dev/null 2>&1; sleep 0.2; fi
 "$NK" --device cpu -c "$HERE/tests/apps/supervisor/main.n" -o "$T/app" >"$T/build.log" 2>&1 || {

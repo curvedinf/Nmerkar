@@ -32,6 +32,20 @@ fn module_name(path: &str) -> String {
         .collect()
 }
 
+fn uruk_runtime_cfg(caps: &crate::sandbox::Caps) -> String {
+    /* The artifact is the production path, not just a compile check. Bake the
+       same pure policy used by the parser, force the runtime ceiling to deny
+       everything, and make the supervisor the default launch mode. The
+       deployment manifest therefore describes enforcement the binary actually
+       performs, rather than metadata a launcher would have to add later. */
+    let mut runtime_cfg = String::from(
+        "setenv(\"URUK_SUPERVISOR\",\"1\",1);\n\
+         setenv(\"NK_CAP_CEILING\",\"\",1);\n",
+    );
+    runtime_cfg.push_str(&crate::sandbox::c_bake(caps, "cpu", &[]));
+    runtime_cfg
+}
+
 fn compile_file(path: &str) -> Result<Compiled, Diagnostic> {
     let src = fs::read_to_string(path).map_err(|e| error("uruk", format!("cannot read {}: {}", path, e)))?;
     let toks = crate::lex::lex_source(&src);
@@ -66,12 +80,13 @@ fn compile_file(path: &str) -> Result<Compiled, Diagnostic> {
     );
     let parsed = crate::parse::parse_with_ext(toks, &mut structs, &caps, Some(&exts), &exts.used(&uses));
     let program = crate::front::compile(vec![parsed], vec![module_name(path)], &[false], &[], &mut structs)?;
+    let runtime_cfg = uruk_runtime_cfg(&caps);
     let csrc = crate::gen::gen(
         &program,
         &structs,
         &GenOptions::default(),
         &GpuPlan::default(),
-        "",
+        &runtime_cfg,
         &exts.c_text(),
     );
     let mut links = vec!["-lpthread".to_string(), "-lm".to_string()];
@@ -340,5 +355,31 @@ pub fn cmd_uruk(args: &[String]) {
     };
     if let Err(d) = result {
         crate::diag::fail(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_config_bakes_pure_policy_supervisor_and_empty_ceiling() {
+        let pure = crate::sandbox::parse_ufs(
+            "name uruk-pure\ndeny fs.* proc ffi.import raw.* host.argv\nallow ffi.use\nallow-module uruk\n",
+            "uruk pure policy",
+        );
+        let caps = crate::sandbox::effective(
+            Some((&pure, "uruk pure policy")),
+            None,
+            &[],
+            &[],
+            &[],
+            Path::new("."),
+        );
+        let cfg = uruk_runtime_cfg(&caps);
+        assert!(cfg.contains("setenv(\"URUK_SUPERVISOR\",\"1\",1);"), "{cfg}");
+        assert!(cfg.contains("setenv(\"NK_CAP_CEILING\",\"\",1);"), "{cfg}");
+        assert!(cfg.contains("uf_sb_on=1;"), "{cfg}");
+        assert!(cfg.contains("uf_rt_ceiling();"), "{cfg}");
     }
 }

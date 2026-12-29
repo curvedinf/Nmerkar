@@ -64,7 +64,9 @@ pub struct Extensions {
 }
 
 fn leak(s: String) -> &'static str {
-    String::leak(s)
+    // `String::leak` is newer than the oldest supported Rust toolchain.
+    // Box::leak has the same ‘never freed’ contract and is stable since 1.26.
+    Box::leak(s.into_boxed_str())
 }
 
 fn err(line: Option<u32>, msg: String) -> Diagnostic {

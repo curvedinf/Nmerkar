@@ -1,0 +1,11 @@
+; caps — a valid Uruk app used to prove that `nk uruk build` bakes the pure
+; runtime policy and the supervisor launch path into the delivered artifact.
+use "uruk"
+"/api/caps" capApi public api
+ret serve
+
+capApi:
+  "proc" cap p! show
+  "fs.read" cap f! show
+  "ffi.import" cap i! show
+  ret

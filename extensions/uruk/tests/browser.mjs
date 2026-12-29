@@ -579,7 +579,12 @@ try {
 } finally {
   if (cdp) cdp.close();
   chrome.kill('SIGKILL');
-  rmSync(profile, { recursive: true, force: true });
+  await new Promise((resolve) => {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) return resolve();
+    const timer = setTimeout(() => { chrome.kill('SIGKILL'); resolve(); }, 2000);
+    chrome.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 console.log(fail ? `browser: ${fail} FAIL` : 'browser: all pass');
 process.exit(fail ? 1 : 0);

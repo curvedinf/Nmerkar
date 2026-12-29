@@ -73,7 +73,7 @@ Uruk matches each browser argument to a control with the same name. In this edit
 | `<textarea name='draft'>{text}</textarea>` | Start with the committed `text`. Pass the current textarea value as `draft!`. |
 | `updateText: id! draft!` | Bind `id!` from the authorized route and `draft!` from the form. |
 
-For note 17, changing the text to “New title” sends just `{"draft":"New title"}` as the action arguments. The host resolves `id` to `17`, checks ownership and calls the label in parameter order. Form field order has no effect. The browser cannot override `id` or the current user.
+For note 17, changing the text to “New title” sends just `{"draft":"New title"}` as the action arguments. The host resolves `id` to `17`, checks ownership and calls the label in parameter order. Form field order has no effect. The browser cannot override `id` or the current user. Ownership is row metadata, not a browser argument: the current owner may explicitly transfer it with `write`; the transfer revokes the former owner's access, and publication and reconnection recheck the new owner.
 
 Uruk respects built-in form validation and prevents page navigation. It collects only declared browser arguments. The compiler flags a missing named control, an ambiguous scalar binding or an unknown action. The host independently validates the submitted keys, types and permissions. An empty string is a value, so clearing the textarea and saving works.
 
@@ -260,7 +260,7 @@ save batch!
 
 A worker owns the resources for the operations registered in its pool. In the editor, `spelling` and `grammar` each accept a string and return an integer. The request knows their contracts. Model weights and service connections stay with the worker. Workers receive the text and return counts. They have no need for the author's identity or session.
 
-A named job also works independently of a page. In a trusted command, `id indexNote job ticket!` submits work. Use `'ticket.status` and `'ticket.events` to inspect it, `'ticket.result` to wait and `'ticket.cancel` to request cancellation. These are receiver methods on the proposed ticket type. A browser action can authorize cancellation without exposing the ticket itself.
+A named job also works independently of a page. In a trusted command, `id indexNote job ticket!` submits work. Use `'ticket.status` and `'ticket.events` to inspect it, `'ticket.result` to wait and `'ticket.cancel` to request cancellation. These are receiver methods on the proposed ticket type. A browser action can authorize cancellation without exposing the ticket itself. A ticket is not a capability: every ticket operation checks the same principal as the HTTP job endpoint, so a forged `{__uruk_job:id}` map cannot read another principal's job.
 
 A timer can start a named zero-argument label. Register it before `ret serve`.
 
@@ -317,7 +317,7 @@ Routes require authentication by default. `"/" home public page` permits a guest
 | Console I/O, threads, clocks and computation remain available under `pure`. | Close application stdin, bound and isolate logs, and enforce time, memory, thread and output budgets. Use CPU execution for ordinary requests. Assign accelerators to approved worker pools. |
 | Collection pauses while a native weave or detached worker is active. | Keep the accept loop, timers, queue and subscriptions in the host. Finish each application invocation and reclaim its process state. |
 
-Inspect the baseline of the installed compiler with `nks --policy pure --device cpu --caps`. The Uruk build uses those policy and device settings for ordinary handlers and verifies that every gated capability is denied. This inspection describes compiler policy. The supervisor also verifies the launched artifact and its runtime restrictions. Development and production follow the same path.
+Inspect the baseline of the installed compiler with `nks --policy pure --device cpu --caps`. The Uruk build uses those policy and device settings for ordinary handlers and verifies that every gated capability is denied. This inspection describes compiler policy. `nk uruk build` bakes the pure mask, an empty runtime ceiling, and the supervisor default into the delivered artifact. The supervisor also verifies the launched artifact and its runtime restrictions. Development and production follow the same path.
 
 ### The only path to application services
 

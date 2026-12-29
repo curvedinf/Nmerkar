@@ -41,12 +41,20 @@ run_gate worker_contract sh "$HERE/tests/worker_contract.sh" "$NK"
 # Dynamic fn cells fail closed when neither arguments nor results have a schema.
 run_gate dynamic sh "$HERE/tests/dynamic.sh" "$NK"
 # Rows 15–18: durable graphs, recovery, retries, schedules, and fanout.
+# Row 15 is the held-grammar flow: spelling 2, editable note, release grammar
+# with 1, publish 3.
 run_gate jobs sh "$HERE/tests/jobs.sh" "$NK"
 run_gate weave sh "$HERE/tests/weave.sh" "$NK"
+run_gate held_grammar sh "$HERE/tests/held_grammar.sh" "$NK"
 run_gate fanout sh "$HERE/tests/fanout.sh" "$NK"
 run_gate durable sh "$HERE/tests/durable.sh" "$NK"
 run_gate durable_multi sh "$HERE/tests/durable_multi.sh" "$NK"
-# Rows 6–8 and the typed-channel/isolation cases.
+# Rows 6–8 and the typed-channel/isolation cases. Row 7 includes revocation
+# during a running job: the open stream must stop publishing the result.
+run_gate revocation sh "$HERE/tests/revocation.sh" "$NK"
+# Adverse ticket coverage: a forged {__uruk_job:id} map must not read another
+# principal's job through status, events, result, or show.
+run_gate ticketauth sh "$HERE/tests/ticketauth.sh" "$NK"
 run_gate sandbox sh "$HERE/tests/sandbox.sh" "$NK"
 run_gate supervisor sh "$HERE/tests/supervisor.sh" "$NK"
 run_gate memory sh "$HERE/tests/memory.sh" "$NK"
@@ -62,5 +70,5 @@ run_gate urukplan sh "$REPO/comp/tests/urukplan.sh" "$NK"
 # smoke-only so the acceptance runner cannot recurse into itself.
 run_gate urukcli env NK_URUK_TEST_SMOKE=1 sh "$REPO/comp/tests/urukcli.sh" "$NK"
 
-printf '  ok    acceptance table complete (22 proposal rows plus dynamic-contract adverse coverage)\n'
+printf '  ok    acceptance table complete (20 proposal rows plus dynamic-contract adverse coverage)\n'
 printf 'acceptance: all pass\n'

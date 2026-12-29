@@ -138,7 +138,7 @@ if [ "${ASAN:-0}" = 1 ]; then
 fi
 
 # ---- the server ----
-if command -fuser >/dev/null 2>&1; then fuser -k "$PORT/tcp" >/dev/null 2>&1; sleep 0.3; fi
+if command -v fuser >/dev/null 2>&1; then fuser -k "$PORT/tcp" >/dev/null 2>&1; sleep 0.3; fi
 start_server
 A="$T/alice"; B="$T/bob"
 login "$A" alice

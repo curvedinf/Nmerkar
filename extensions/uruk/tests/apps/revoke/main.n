@@ -1,0 +1,31 @@
+; revoke — acceptance row 7: a viewer loses access while a job is running.
+; The editor submits a durable check, then the current owner explicitly
+; transfers Note.owner. The old owner's page, fresh stream, and already-open
+; stream must all stop publishing the job result.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 s0!
+"/notes/:id" editor page
+ret serve
+
+slowdue: ret now s0 2000000000 add lt
+slowstep: ret
+slow: n!
+  now s0!
+  slowdue slowstep while
+  ret 7
+"slowop" slow worker
+
+editor: id!
+  id "Note.text" read text! show
+  text length slow "default" on job issues! show
+  saveText action
+  setOwner action
+  "<form onSubmit={saveText}><textarea name='draft'>{text}</textarea><button>Save</button></form><output pending='Checking'>{issues}</output>"
+  ret html
+
+saveText: id! draft!
+  ret id "Note.text" draft write
+
+setOwner: id! who!
+  ret id "Note.owner" who write

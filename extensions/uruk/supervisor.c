@@ -39,7 +39,7 @@ typedef struct UrukSupWeave {
 } UrukSupWeave;
 typedef struct UrukSupSub {
   int weave, arity;
-  char label[256], pool[64], args[URUK_SUP_ARGS], idem[33];
+  char label[256], pool[64], args[URUK_SUP_ARGS], scope[4096], idem[33];
   UrukSupWeave plan;
 } UrukSupSub;
 typedef struct UrukSupWrite {
@@ -54,6 +54,7 @@ typedef struct UrukSupSeen {
 typedef struct UrukSupBound {
   long long job;
   char name[256];
+  char scope[4096];
 } UrukSupBound;
 typedef struct UrukSupAction {
   char name[64], label[256];
@@ -341,6 +342,7 @@ static void uruk_sup_save_req(UrukReq* r) {
     uruk_sup_text(d->label, sizeof(d->label), v->label ? v->label : "");
     uruk_sup_text(d->pool, sizeof(d->pool), v->pool ? v->pool : "");
     uruk_sup_text(d->args, sizeof(d->args), v->args ? v->args : "null");
+    uruk_sup_text(d->scope, sizeof(d->scope), v->scope ? v->scope : "");
     uruk_sup_text(d->idem, sizeof(d->idem), v->idem);
     if (!v->weave) continue;
     UrukWeavePlan* p = (UrukWeavePlan*)v->weave;
@@ -364,6 +366,7 @@ static void uruk_sup_save_req(UrukReq* r) {
     UrukSupBound* d = &s->bound[s->nbound++];
     d->job = uruk_bound[i].job;
     uruk_sup_text(d->name, sizeof(d->name), uruk_bound[i].name ? uruk_bound[i].name : "");
+    uruk_sup_text(d->scope, sizeof(d->scope), uruk_bound[i].scope ? uruk_bound[i].scope : "");
   }
   s->nactions = 0;
   for (int i = 0; i < uruk_nactions && i < 1024; i++) {
@@ -392,6 +395,7 @@ static void uruk_sup_save_req(UrukReq* r) {
     uruk_sup_text(d->label, sizeof(d->label), "main:saveItem");
     uruk_sup_text(d->pool, sizeof(d->pool), "default");
     uruk_sup_text(d->args, sizeof(d->args), "null");
+    d->scope[0] = 0;
     d->idem[0] = 0;
   }
 #endif
@@ -1224,7 +1228,7 @@ static UrukWeavePlan* uruk_sup_weave_plan(UrukSupWeave* w) {
 static void uruk_sup_free_req(UrukReq* r) {
   for (int i = 0; i < r->nwrites; i++) uruk_value_clear(&r->writes[i].v);
   for (int i = 0; i < r->nsubs; i++) {
-    free(r->subs[i].label); free(r->subs[i].pool); free(r->subs[i].args);
+    free(r->subs[i].label); free(r->subs[i].pool); free(r->subs[i].args); free(r->subs[i].scope);
     uruk_weave_plan_free(r->subs[i].weave);
   }
 }
@@ -1260,7 +1264,10 @@ static void uruk_sup_merge_session(UrukHttpReq* q, UrukSupervisorShared* s, int 
   uruk_session_unref(session);
 }
 static void uruk_sup_merge_bound(UrukSupervisorShared* s) {
-  for (int i = 0; i < s->nbound; i++) uruk_bound_set(s->bound[i].job, s->bound[i].name);
+  for (int i = 0; i < s->nbound; i++) {
+    uruk_bound_set(s->bound[i].job, s->bound[i].name, s->bound[i].scope);
+    uruk_job_merge_scope(s->bound[i].job, s->bound[i].scope);
+  }
 }
 static void uruk_sup_merge_actions(UrukSupervisorShared* s) {
   int changed = 0;
@@ -1439,6 +1446,7 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
     }
     UrukJobSub* v = &r.subs[r.nsubs++];
     v->label = uruk_strdup(d->label); v->pool = uruk_strdup(d->pool); v->args = uruk_strdup(d->args);
+    v->scope = uruk_strdup(d->scope);
     v->arity = d->arity; snprintf(v->idem, sizeof(v->idem), "%s", d->idem);
     v->weave = d->weave ? uruk_sup_weave_plan(&d->plan) : 0;
     if (d->weave && !v->weave) { uruk_sup_free_req(&r); return 500; }

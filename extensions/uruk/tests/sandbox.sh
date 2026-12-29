@@ -43,4 +43,28 @@ STATUS=$(curl -s -o "$T/response" -w '%{http_code}' "$BASE/")
 if [ "$STATUS" = 500 ]; then ok "runtime ceiling contains the denied operation"; else bad "runtime ceiling status" "got $STATUS"; fi
 has "runtime ceiling names the denied capability" 'cap denied: proc' "$(cat "$T/log")"
 stop_server
+
+# a valid `nk uruk build` artifact must carry the pure runtime mask and the
+# supervisor launch path, not just pass the compile-time gate. The cap probe
+# is served by the artifact itself; direct execution must report every gated
+# capability as denied even when the caller provides no supervisor variable.
+"$NK" uruk build "$REPO/extensions/uruk/tests/apps/sandbox/caps.n" -o "$T/caps" >"$T/capsBuild.out" 2>"$T/capsBuild.err" || {
+  echo "cannot build caps fixture"; cat "$T/capsBuild.err"; exit 2;
+}
+PORT2=$((PORT + 1))
+BASE2=http://127.0.0.1:$PORT2
+URUK_DB="$T/caps.db" URUK_PORT=$PORT2 NK_CAP_CEILING='' "$T/caps" >"$T/caps.log" 2>&1 &
+SRV=$!
+i=0
+while [ $i -lt 100 ]; do
+  curl -s -o /dev/null --max-time 1 "$BASE2/_uruk/me" && break
+  i=$((i + 1)); sleep 0.1
+done
+CAPS=$(curl -s --max-time 5 "$BASE2/api/caps")
+has "built artifact denies proc at runtime" '"p":0' "$CAPS"
+has "built artifact denies fs.read at runtime" '"f":0' "$CAPS"
+has "built artifact denies ffi.import at runtime" '"i":0' "$CAPS"
+kill -KILL "$SRV" 2>/dev/null
+wait "$SRV" 2>/dev/null
+SRV=
 if [ $fail -eq 0 ]; then echo "sandbox: all pass"; else echo "sandbox: $fail FAIL"; exit 1; fi

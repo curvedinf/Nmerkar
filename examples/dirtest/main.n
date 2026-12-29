@@ -4,7 +4,7 @@
 ; point included (it used to start three instructions into its own body).
 0 ticks!
 ticks++
-import c"usleep"(int)->int
+import c"sleep"(int)->int
 
 ; use a shared helper from util.n
 42 'double "%d" format print
@@ -15,7 +15,7 @@ wcond wbody while
 ch "hello from main" enqueue
 
 ; give bg thread time to receive and print
-100000 'usleep
+1 'sleep
 
 "main done" print
 0 ret
@@ -23,5 +23,5 @@ wcond:
   'bg_chan ch! ch
   0 eq ret
 wbody:
-  1000 'usleep
+  1 'sleep
   0 ret

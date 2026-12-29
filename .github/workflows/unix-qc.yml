@@ -201,14 +201,12 @@ jobs:
           test ! -e .nk
       - name: C to Nmerkar transpiler gates
         run: bash trans/run_tests.sh
-      - name: Uruk host gates (HTTP, templates, and the editor in a headless Chrome)
-        # browser.mjs prints that it skipped when the runner's Node has no
-        # global WebSocket (Node 22+) or Chrome is absent: unverified, not failed
+      - name: Uruk full acceptance (HTTP, templates, browser, jobs, supervisor)
+        # `nk uruk test` runs the complete proposal acceptance table. A
+        # browser/identity gate that skips is a failure here, not a pass.
         run: |
           node --version
-          sh extensions/uruk/tests/host.sh comp/target/release/nk
-          sh extensions/uruk/tests/template.sh comp/target/release/nk
-          sh extensions/uruk/tests/browser.sh comp/target/release/nk
+          comp/target/release/nk uruk test comp/tests/urukcli/app.n
       - name: GNU multi-file tool gates
         run: bash trans/tests/gnu/run.sh
 

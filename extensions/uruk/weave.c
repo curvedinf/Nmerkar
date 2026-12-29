@@ -384,7 +384,7 @@ static int uruk_fanout_finish_parent(long long job, long long finished) {
 
 /* Insert a graph and all of its task rows in one transaction. */
 static long long uruk_weave_job_submit(void* ptr, const char* pool, const char* args_json,
-                                       long long uid, UrukReq* r, char* err, size_t errn) {
+                                       long long uid, const char* scope, UrukReq* r, char* err, size_t errn) {
   UrukWeavePlan* p = (UrukWeavePlan*)ptr;
   if (!p || !uruk_jobs_need()) {
     snprintf(err, errn, "the jobs ledger is unavailable (see the log)");
@@ -407,16 +407,17 @@ static long long uruk_weave_job_submit(void* ptr, const char* pool, const char* 
   sqlite3_finalize(find); find = 0;
   if (URUK_TX_BEGIN() != SQLITE_OK) goto fail;
   if (sqlite3_prepare_v2(uruk_db,
-        "INSERT INTO jobs(idem,label,pool,args,state,uid,created_at,updated_at,kind,multi) "
-        "VALUES(?,?,?,?,'queued',?,?,?,1,?)", -1, &ins, 0) != SQLITE_OK) goto fail;
+        "INSERT INTO jobs(idem,label,pool,args,state,uid,scope,created_at,updated_at,kind,multi) "
+        "VALUES(?,?,?,?,'queued',?,?,?,?,1,?)", -1, &ins, 0) != SQLITE_OK) goto fail;
   sqlite3_bind_text(ins, 1, idem, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 2, p->label, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 3, pool, -1, SQLITE_STATIC);
   sqlite3_bind_text(ins, 4, args_json, -1, SQLITE_STATIC);
   sqlite3_bind_int64(ins, 5, uid);
-  sqlite3_bind_int64(ins, 6, now);
+  sqlite3_bind_text(ins, 6, scope ? scope : "", -1, SQLITE_STATIC);
   sqlite3_bind_int64(ins, 7, now);
-  sqlite3_bind_int(ins, 8, p->multi);
+  sqlite3_bind_int64(ins, 8, now);
+  sqlite3_bind_int(ins, 9, p->multi);
   if (sqlite3_step(ins) != SQLITE_DONE) goto fail;
   id = sqlite3_last_insert_rowid(uruk_db);
   step_ids = (long long*)calloc((size_t)p->n, sizeof(long long));

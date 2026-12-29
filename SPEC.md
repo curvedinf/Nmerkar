@@ -2145,7 +2145,10 @@ refresh-and-patch on terminal events while preserving drafts. Showing a
 ticket publishes pending, result, or error state. The browser supplies the
 page path with `__path`; for a captured private route, the host also checks
 that the session has an owned row matching the capture before authorizing the
-subscription. Cursor-only clients remain supported.
+subscription. Cursor-only clients remain supported. Event publication rechecks
+the job's recorded resource scope against the current row owner; a revoked
+viewer's stream closes instead of publishing a result. Ticket operations
+enforce the same principal as the HTTP job endpoint.
 
 When `URUK_DB` is set, model rows are also persisted in the same SQLite
 ledger and reloaded at startup; without it, the model store remains
@@ -2201,8 +2204,9 @@ with `[]`. Item-scoped `input` and claim events carry the item index.
 ### Isolated invocations
 
 Set `URUK_SUPERVISOR=1` to run application requests and worker claims in
-single-invocation child processes; `nk uruk dev` and `nk uruk test` enable it
-automatically. The trusted parent retains the HTTP listener, sessions, and
+single-invocation child processes; `nk uruk dev`, `nk uruk build`, and
+`nk uruk test` enable it automatically in the delivered artifact. The trusted
+parent retains the HTTP listener, sessions, and
 ledger writers. Children receive a clean environment, closed inherited
 descriptors other than the ledger/WAL/SHM files, `PRAGMA query_only=ON`, an
 empty runtime capability ceiling, resource limits, a Linux seccomp policy,
@@ -2274,15 +2278,19 @@ authenticated page receives the sign-in form with 401; for an endpoint,
 A model is a name and a schema, a dict `{ field type … }` of scalars:
 `int`, `str`, `float`, `bool`. A field named `owner` is an `int`, and with
 it each row belongs to the principal whose id it holds (**the owner rule**).
-Every record has an integer key `id` — a positive integer — and a
-`revision`. The store is this process's memory in this revision: a restart
-empties it.
+Writing `owner` is an explicit transfer by the current owner; after the
+commit the former owner no longer has access, and event publication and
+reconnection recheck the new owner. Every record has an integer key `id` — a
+positive integer — and a
+`revision`. By default the store is this process's memory; when `URUK_DB`
+names a SQLite ledger, model rows are persisted in `uruk_rows`, reloaded at
+boot, and committed atomically with their jobs.
 
 - `read` (record-id then `"Model.field"`) answers the field's value. A
   record that does not exist yet reads as its type's own value — an empty
   string is a value — and the first `write` creates it, at revision 1. A
-  name without a `.` names a worker operation; none are registered in this
-  revision, and such a read dies.
+  name without a `.` names a worker operation registered with `worker`
+  before `ret serve`; an unknown name dies.
 - `write` (record-id, `"Model.field"`, value) checks the value against the
   field's type (400) and the owner rule (403), and stages the change; it is
   a change only inside an action (else 405). The staged writes of an action

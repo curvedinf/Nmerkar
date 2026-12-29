@@ -433,6 +433,7 @@ static void uruk_req_note(UrukReq* r, UrukModel* m, long long id, long long revi
   UrukSeen* s = uruk_req_seen(r, m, id);
   if (s) {
     s->revision = revision;
+    s->current = 1;
     return;
   }
   if (r->nseen == URUK_REQ_SEEN) uruk_fail("too many records in one request (%d)", URUK_REQ_SEEN);
@@ -441,7 +442,109 @@ static void uruk_req_note(UrukReq* r, UrukModel* m, long long id, long long revi
   s->id = id;
   s->revision = revision;
   s->at_start = -1;
+  s->current = 1;
 }
+/* mark a row the request has just written, even when it was already in the
+   session's inherited revision set. */
+static void uruk_req_touch(UrukReq* r, UrukModel* m, long long id) {
+  UrukSeen* s = uruk_req_seen(r, m, id);
+  if (s) s->current = 1;
+}
+
+/* ================= event-stream authorization scope =================
+   A job submitted from a handler carries the rows that handler actually read
+   or wrote in this request. A stream subscription carries the rows its page
+   can currently reach. Before a frame is published, the job's scope is
+   checked against the stream's scope and against the row's current owner, so
+   a revoked viewer cannot keep receiving a result through an old stream. */
+static int uruk_scope_token(const char** p, char* out, size_t outn) {
+  const char* s = *p;
+  if (!s || !*s) return 0;
+  const char* e = strchr(s, ';');
+  size_t n = e ? (size_t)(e - s) + 1 : strlen(s);
+  if (n >= outn) n = outn - 1;
+  memcpy(out, s, n);
+  out[n] = 0;
+  *p = e ? e + 1 : s + strlen(s);
+  return 1;
+}
+static int uruk_scope_has(const char* scope, const char* token) {
+  return scope && strstr(scope, token) != 0;
+}
+static int uruk_scope_subset(const char* stream, const char* job) {
+  const char* p = job ? job : "";
+  char token[192];
+  while (uruk_scope_token(&p, token, sizeof token))
+    if (!uruk_scope_has(stream, token)) return 0;
+  return 1;
+}
+static void uruk_scope_merge_into(const char* a, const char* b, char* out, size_t outn) {
+  if (!outn) return;
+  out[0] = 0;
+  size_t used = 0;
+  if (a) {
+    size_t n = strlen(a);
+    if (n >= outn) n = outn - 1;
+    memcpy(out, a, n);
+    out[n] = 0;
+    used = n;
+  }
+  const char* p = b ? b : "";
+  char token[192];
+  while (uruk_scope_token(&p, token, sizeof token)) {
+    if (uruk_scope_has(out, token)) continue;
+    size_t n = strlen(token);
+    if (used + n >= outn) break;
+    memcpy(out + used, token, n);
+    used += n;
+    out[used] = 0;
+  }
+}
+static int uruk_scope_authorized(long long uid, const char* scope) {
+  const char* p = scope ? scope : "";
+  char token[192];
+  while (uruk_scope_token(&p, token, sizeof token)) {
+    char* hash = strrchr(token, '#');
+    if (!hash) return 0;
+    *hash = 0;
+    char* end = 0;
+    long long id = strtoll(hash + 1, &end, 10);
+    if (end == hash + 1 || !end || *end != ';') return 0;
+    UrukModel* m = uruk_model_find(token);
+    if (!m) return 0;
+    UrukRowInfo info;
+    uruk_row_info(m, id, &info);
+    if (!info.exists) return 0;
+    if (m->has_owner && info.owner != (int64_t)uid) return 0;
+  }
+  return 1;
+}
+static int uruk_scope_cmp(const void* a, const void* b) {
+  const UrukSeen* x = *(UrukSeen* const*)a;
+  const UrukSeen* y = *(UrukSeen* const*)b;
+  int c = strcmp(x->m->name, y->m->name);
+  if (c) return c;
+  return x->id < y->id ? -1 : x->id > y->id ? 1 : 0;
+}
+static void uruk_req_scope_into(UrukReq* r, char* out, size_t outn) {
+  if (!outn) return;
+  out[0] = 0;
+  if (!r) return;
+  UrukSeen* current[URUK_REQ_SEEN];
+  int n = 0;
+  for (int i = 0; i < r->nseen; i++)
+    if (r->seen[i].current) current[n++] = &r->seen[i];
+  qsort(current, (size_t)n, sizeof current[0], uruk_scope_cmp);
+  size_t used = 0;
+  for (int i = 0; i < n && used + 1 < outn; i++) {
+    if (i && current[i - 1]->m == current[i]->m && current[i - 1]->id == current[i]->id) continue;
+    int w = snprintf(out + used, outn - used, "%s#%lld;", current[i]->m->name, current[i]->id);
+    if (w < 0) break;
+    if ((size_t)w >= outn - used) { used = outn - 1; break; }
+    used += (size_t)w;
+  }
+}
+
 /* the revision a write to (model, row) runs against: the one the principal
    was shown when the request began, else the request's own read */
 static long long uruk_req_expected(UrukSeen* s) { return s->at_start >= 0 ? s->at_start : s->revision; }
@@ -516,6 +619,7 @@ static void op_uruk_write(Ctx* cx) {
     uruk_req_note(r, m, id, 0);
     s = uruk_req_seen(r, m, id);
   }
+  uruk_req_touch(r, m, id);
   if (r->nwrites == URUK_REQ_WRITES) uruk_fail("write: too many writes in one action (%d)", URUK_REQ_WRITES);
   int oom = 0;
   UrukValue val;

@@ -307,7 +307,12 @@ static void uruk_stream_conn(int fd, UrukResp* r) {
     if (!uruk_stream_authorized(r->stream_sid, r->stream_uid)) return;
     UrukBuf frames;
     memset(&frames, 0, sizeof(frames));
-    while (uruk_stream_next(r->stream_uid, &cursor, &frames)) {
+    int one;
+    while ((one = uruk_stream_next(r->stream_uid, &cursor, &frames)) > 0) {
+    }
+    if (one < 0) {
+      uruk_buf_free(&frames);
+      return; /* access was revoked while the stream was open */
     }
     if (frames.n) {
       int ok = uruk_stream_send(fd, frames.p, frames.n);

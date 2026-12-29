@@ -341,6 +341,10 @@ pub fn trivial_loop_exit(p: &Program, l: &str) -> bool {
 /// weave / shell_stream). Shared-var loop hoisting is then off: a spin-wait
 /// on a flag must seqlock-read every iteration.
 fn tu_has_threads(p: &Program) -> bool {
+    /* Uruk runs request, worker, scheduler and supervisor threads even when
+       the program contains no explicit spawn/weave. A shared flag read in a
+       loop condition must therefore be seqlock-read every iteration. */
+    if p.uruk.is_some() { return true; }
     p.ops().any(|ins| match ins {
         Ins::Weave(_) => true,
         Ins::Simple(h) if *h == "op_spawn" || *h == "op_shp" => true,
@@ -3171,7 +3175,7 @@ pub fn gen(
     // return, so a multi-value ret inside one must not build a return list
     // (it cost an allocation per iteration in loop-heavy programs)
     let discard_ret: std::collections::HashSet<usize> = {
-        use std::collections::{HashMap, HashSet};
+        use std::collections::HashSet;
         let mut body_uses: HashMap<String, usize> = HashMap::new();
         let mut all_uses: HashSet<String> = HashSet::new();
         for (i, ins) in p.ops().enumerate() {

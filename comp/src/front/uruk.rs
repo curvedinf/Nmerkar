@@ -391,7 +391,27 @@ fn derive_action_jobs(
     action.jobs = grants;
 }
 
+fn task_input_counts(p: &Program) -> HashMap<usize, usize> {
+    let mut out = HashMap::new();
+    let entry_pc = |task: &WeaveMeta| {
+        p.labels.iter().find(|(name, _)| {
+            let bare = name.rsplit(':').next().unwrap_or(name);
+            bare == task.name && !bare.starts_with("__")
+        }).map(|(_, &pc)| pc).unwrap_or(task.pc)
+    };
+    for r in &p.ins {
+        if let Ins::Weave(tasks) = &r.op {
+            for task in tasks { out.entry(entry_pc(task)).or_insert(task.inputs.len()); }
+        }
+        if let Some(tasks) = &r.weave {
+            for task in tasks { out.entry(entry_pc(task)).or_insert(task.inputs.len()); }
+        }
+    }
+    out
+}
+
 fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
+    let task_input_counts = task_input_counts(p);
     // the component (nearest preceding user label, 0 = the top-level flow)
     // every site belongs to
     let component = component_map(p);
@@ -770,7 +790,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             name: bare.to_string(),
             label: (*label).clone(),
             pc,
-            arity: p.param_count(pc),
+            arity: task_input_counts.get(&pc).copied().unwrap_or_else(|| p.param_count(pc)),
         });
     }
 

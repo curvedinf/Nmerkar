@@ -1,0 +1,76 @@
+use "uruk"
+"/api/valid" valid api
+"/api/invalid" invalid api
+"/api/invalid_str" invalid_str api
+"/api/goodinput" goodinput api
+"/api/badinput" badinput api
+"/api/constant/:index" constant_job api
+"/api/used/:index" used_job api
+"/api/identity" identity_job api
+"/api/unknownweave" unknownweave api
+weave
+  source:
+    ret input
+  total: source!
+    ret source loose 1 add strict
+save typedweave!
+weave
+  identity:
+    ret input
+save identityweave!
+weave
+  mystery:
+    ret input
+save mysteryweave!
+ret serve
+valid:
+  ["hello"] measure "default" on job t!
+  t result r! show
+  ret
+invalid:
+  ["a"] dyn "default" on job t!
+  t result r! show
+  ret
+invalid_str:
+  [1] dyn "default" on job t!
+  t result r! show
+  ret
+goodinput:
+  2 typedweave "default" on job t!
+  t result r! show
+  ret
+badinput:
+  "x" typedweave "default" on job t!
+  t result r! show
+  ret
+constant_job: index!
+  [constant] fs!
+  fs index get f!
+  ["a"] f "default" on job t!
+  t result r! show
+  ret
+used_job: index!
+  [lengthify] fs!
+  fs index get f!
+  ["a"] f "default" on job t!
+  t result r! show
+  ret
+identity_job:
+  42 identityweave "default" on job t!
+  t result r! show
+  ret
+unknownweave:
+  [dyn] fs!
+  fs 0 get f!
+  0 'f
+  mysteryweave "default" on job t!
+  t result r! show
+  ret
+measure: text!
+  ret text length
+dyn: n!
+  ret n
+lengthify: n!
+  ret n loose length strict
+constant: n!
+  ret 7

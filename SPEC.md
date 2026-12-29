@@ -2156,8 +2156,9 @@ with several changed fields is written to the ledger after all fields have
 landed. Page data and action requests carry contract version 1. The compiler
 emits action parameter names, types, and model-write fields, plus label
 parameter/result schemas and optional integer bounds; known action types are
-validated for legacy and versioned requests alike. Standalone dynamic values
-remain subject to runtime validation.
+validated for legacy and versioned requests alike. A dynamic label without a
+complete argument and result schema is refused before invocation; schema-less
+values are never passed through unchecked.
 
 For Uruk programs, registered route, action, worker, and saved-Weave entry
 parameters start strict, and worker/task results start strict when delivered
@@ -2174,7 +2175,8 @@ application labels. Structural route/model/action checks and statically
 visible template-content violations — unknown actions or values, malformed
 expressions, missing/ambiguous/extra form controls, and argument-count
 mismatches — are compile-time diagnostics. Dynamic registrations and dynamic
-fn cells still require host validation. The `nk uruk dev/build/explain/test`
+fn cells still require host validation; missing schemas fail closed rather
+than allowing an unvalidated value. The `nk uruk dev/build/explain/test`
 commands are implemented; builds also emit a `.client.js` module containing
 only reachable pure helpers and a `.uruk.json` deployment manifest with the
 pure policy, routes, models, actions, parameter types, job grants, and

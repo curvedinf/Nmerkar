@@ -38,6 +38,8 @@ run_gate template_invalid sh "$HERE/tests/template_invalid.sh" "$NK"
 run_gate browser sh "$HERE/tests/browser.sh" "$NK"
 # Rows 4–5: worker contracts, bounds, zero, and exact int64 transport.
 run_gate worker_contract sh "$HERE/tests/worker_contract.sh" "$NK"
+# Dynamic fn cells fail closed when neither arguments nor results have a schema.
+run_gate dynamic sh "$HERE/tests/dynamic.sh" "$NK"
 # Rows 15–18: durable graphs, recovery, retries, schedules, and fanout.
 run_gate jobs sh "$HERE/tests/jobs.sh" "$NK"
 run_gate weave sh "$HERE/tests/weave.sh" "$NK"
@@ -60,5 +62,5 @@ run_gate urukplan sh "$REPO/comp/tests/urukplan.sh" "$NK"
 # smoke-only so the acceptance runner cannot recurse into itself.
 run_gate urukcli env NK_URUK_TEST_SMOKE=1 sh "$REPO/comp/tests/urukcli.sh" "$NK"
 
-printf '  ok    acceptance table complete (22 rows mapped to the gates above)\n'
+printf '  ok    acceptance table complete (22 proposal rows plus dynamic-contract adverse coverage)\n'
 printf 'acceptance: all pass\n'

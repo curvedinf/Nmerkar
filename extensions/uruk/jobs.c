@@ -1104,6 +1104,7 @@ static int uruk_label_by_name(const char* name, int arity, Cell* fn); /* labels.
 /* ---- static boundary schemas (emitted by comp/src/gen.rs) ---- */
 typedef struct UrukSchema {
   const char* result;
+  const char* required;
   long nparams;
   const char* const* params;
   int has_min, has_max;
@@ -1116,7 +1117,8 @@ static int uruk_schema_for(const char* label, UrukSchema* out) {
     for (long i = 0; i < uf_uruk_label_contracts_n; i++) {
       const UrukLabelContract* c = uf_uruk_label_contracts[i];
       if (!c || (strcmp(c->label, label) && strcmp(c->name, label))) continue;
-      out->result = c->required ? c->required : c->result;
+      out->result = c->result;
+      out->required = c->required;
       out->nparams = c->nparams;
       out->params = c->params;
       out->has_min = c->has_min;
@@ -1134,7 +1136,7 @@ static int uruk_schema_for(const char* label, UrukSchema* out) {
 static int uruk_schema_value(Cell c, const char* expected, int has_min, long long min,
                              int has_max, long long max, char* err, size_t errn) {
   int ok = 1;
-  if (!expected) return 1;
+  if (!expected || !strcmp(expected, "any")) return 1;
   if (!strcmp(expected, "int")) ok = c.tag == T_INT;
   else if (!strcmp(expected, "float")) ok = c.tag == T_FLOAT || c.tag == T_INT;
   else if (!strcmp(expected, "str")) ok = uruk_is_str(c);
@@ -1145,30 +1147,38 @@ static int uruk_schema_value(Cell c, const char* expected, int has_min, long lon
   else if (!strcmp(expected, "conflict")) ok = 0;
   else if (!strcmp(expected, "null")) ok = c.tag == T_PTR && !c.i;
   else if (!strcmp(expected, "fn")) ok = c.tag == T_FN;
-  if (ok && !strcmp(expected, "int") && c.tag == T_INT) {
+  if (ok && (has_min || has_max) && (!strcmp(expected, "int") || !strcmp(expected, "number")) && c.tag == T_INT) {
     if ((has_min && c.i < min) || (has_max && c.i > max)) ok = 0;
   }
   if (!ok) {
-    if ((has_min || has_max) && !strcmp(expected, "int") && c.tag == T_INT)
+    if ((has_min || has_max) && (!strcmp(expected, "int") || !strcmp(expected, "number")) && c.tag == T_INT)
       snprintf(err, errn, "returned int %lld outside the contracted range", (long long)c.i);
     else snprintf(err, errn, "returned %s, expected %s", uruk_cell_name(c), expected);
   }
   return ok;
 }
-static int uruk_validate_result(const char* label, Cell value, int fanout, char* err, size_t errn) {
-  UrukSchema s;
-  if (!uruk_schema_for(label, &s) || !s.result) return 1;
-  int has_min = s.has_min, has_max = s.has_max;
-  long long min = s.min, max = s.max;
-  if (s.bounded && !strcmp(s.result, "int")) {
+static int uruk_schema_missing(const char* label, const char* what, char* err, size_t errn) {
+  snprintf(err, errn, "dynamic label '%s' has no %s schema; register an explicit contract", label, what);
+  return 0;
+}
+static int uruk_validate_result_as(const char* label, Cell value, int fanout,
+                                   const char* expected, int has_min, long long min,
+                                   int has_max, long long max, int bounded,
+                                   char* err, size_t errn) {
+  if (bounded && !strcmp(expected, "int")) {
     if (!has_min || min < 0) { min = 0; has_min = 1; }
     if (!has_max || max > 2147483647LL) { max = 2147483647LL; has_max = 1; }
   }
   if (fanout > 1) {
     Dyn* items = uruk_as_list(value);
     if (!items) { snprintf(err, errn, "fanout result is not a list"); return 0; }
+    if (bounded && !strcmp(expected, "number")) {
+      for (uint64_t i = 0; i < items->len; i++) {
+        if (items->data[i].tag != T_INT) { snprintf(err, errn, "bounded worker result must be an integer"); return 0; }
+      }
+    }
     for (uint64_t i = 0; i < items->len; i++) {
-      if (!uruk_schema_value(items->data[i], s.result, has_min, min, has_max, max, err, errn)) {
+      if (!uruk_schema_value(items->data[i], expected, has_min, min, has_max, max, err, errn)) {
         char detail[256];
         snprintf(detail, sizeof(detail), "%s", err);
         snprintf(err, errn, "fanout element %llu: %s", (unsigned long long)i, detail);
@@ -1177,7 +1187,11 @@ static int uruk_validate_result(const char* label, Cell value, int fanout, char*
     }
     return 1;
   }
-  if (!uruk_schema_value(value, s.result, has_min, min, has_max, max, err, errn)) {
+  if (bounded && !strcmp(expected, "number") && value.tag != T_INT) {
+    snprintf(err, errn, "bounded worker result must be an integer");
+    return 0;
+  }
+  if (!uruk_schema_value(value, expected, has_min, min, has_max, max, err, errn)) {
     char detail[256];
     snprintf(detail, sizeof(detail), "%s", err);
     snprintf(err, errn, "worker '%s' %s", label, detail);
@@ -1185,15 +1199,37 @@ static int uruk_validate_result(const char* label, Cell value, int fanout, char*
   }
   return 1;
 }
+static int uruk_validate_result(const char* label, Cell value, int fanout, char* err, size_t errn) {
+  UrukSchema s;
+  if (!uruk_schema_for(label, &s)) return uruk_schema_missing(label, "result", err, errn);
+  const char* actual = s.result, *required = s.required;
+  const char* first = actual;
+  if (!first || !strcmp(first, "any")) {
+    if (required && strcmp(required, "any")) first = required;
+  }
+  if (!first) return uruk_schema_missing(label, "result", err, errn);
+  if (!uruk_validate_result_as(label, value, fanout, first,
+                               s.has_min, s.min, s.has_max, s.max, s.bounded, err, errn)) return 0;
+  /* A concrete consumer requirement is an additional contract, not a
+   * replacement for the producer's actual result schema. */
+  if (actual && strcmp(actual, "any") && required && strcmp(required, "any")
+      && strcmp(actual, required)) {
+    if (!uruk_validate_result_as(label, value, fanout, required,
+                                 s.has_min, s.min, s.has_max, s.max, s.bounded, err, errn)) return 0;
+  }
+  return 1;
+}
 static int uruk_validate_item_arg(const char* label, Cell value, char* err, size_t errn) {
   UrukSchema s;
-  if (!uruk_schema_for(label, &s) || s.nparams < 1 || !s.params[0]) return 1;
+  if (!uruk_schema_for(label, &s)) return uruk_schema_missing(label, "parameter", err, errn);
+  if (s.nparams < 1 || !s.params[0]) return uruk_schema_missing(label, "parameter", err, errn);
   return uruk_schema_value(value, s.params[0], 0, 0, 0, 0, err, errn);
 }
 
 static int uruk_validate_args(const char* label, Cell args, char* err, size_t errn) {
   UrukSchema s;
-  if (!uruk_schema_for(label, &s) || s.nparams <= 0) return 1;
+  if (!uruk_schema_for(label, &s)) return uruk_schema_missing(label, "parameter", err, errn);
+  if (s.nparams <= 0) return 1;
   Dyn* list = uruk_as_list(args);
   uint64_t n = list ? list->len : ((args.tag == T_PTR && !args.i) ? 0 : 1);
   if (n != (uint64_t)s.nparams) {
@@ -1201,7 +1237,7 @@ static int uruk_validate_args(const char* label, Cell args, char* err, size_t er
     return 0;
   }
   for (long i = 0; i < s.nparams; i++) {
-    if (!s.params[i]) continue;
+    if (!s.params[i]) return uruk_schema_missing(label, "parameter", err, errn);
     Cell value = list ? list->data[i] : args;
     if (!uruk_schema_value(value, s.params[i], 0, 0, 0, 0, err, errn)) {
       char detail[256];
@@ -1954,7 +1990,7 @@ static int uruk_job_result_label(long long id, char* out, size_t outn, int* fano
   sqlite3_bind_int64(q, 1, id);
   if (sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); return 0; }
   snprintf(out, outn, "%s", (const char*)sqlite3_column_text(q, 0) ?: "");
-  *fanout = sqlite3_column_int(q, 1) > 1;
+  *fanout = sqlite3_column_int(q, 1);
   sqlite3_finalize(q);
   return out[0] != 0;
 }

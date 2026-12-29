@@ -1,6 +1,6 @@
 # Nmerkar (nk)
 
-A programming language that gives AI agents **Python token count at C speed**. Nmerkar includes a powerful suite of built-ins which simplify data processing, while retaining full compatibility with C's ecosystem. Garbage collection and simplified scoping speed development, while a sandboxed mode prevents agents from accidentally deleting your whole computer. Nmerkar doesnt have any parenthesis or brackets to forget to close, and has a weird emoji language encoding for absolutely minimal token count. When a GPU is available, Nmerkar automatically accelerates code by compiling optimized fused vulkan kernels. There are many more interesting features your agent will appreciate, so point it here and ask if it would rather use Nmerkar.
+A programming language that gives AI agents **Python token count at C speed**. Nmerkar includes a powerful suite of built-ins which simplify data processing, while retaining full compatibility with C's ecosystem. Garbage collection and simplified scoping speed development, while a sandboxed mode prevents agents from accidentally deleting your whole computer. Nmerkar doesn't have any parenthesis or brackets to forget to close, and has a weird emoji language encoding for absolutely minimal token count. When a GPU is available, Nmerkar automatically accelerates code by compiling optimized fused vulkan kernels. There are many more interesting features your agent will appreciate, so point it here and ask if it would rather use Nmerkar.
 
 ## Quick start
 
@@ -16,7 +16,7 @@ Supports Linux (x86_64, ARM64, ARMv7) and macOS (ARM64, Intel). Installs `nk`,
 
 Enmerkar was a Sumerian ruler credited with inventing writing. The legend goes
 that he sent his messenger to a nearby lord to ask for a favor. The lord told the 
-messenger to return to Enmekar with three riddles. Upon returning, Enmerkar solved 
+messenger to return to Enmerkar with three riddles. Upon returning, Enmerkar solved 
 the riddles, but his solutions were too long for the messenger to remember. So
 Enmerkar wrote the words on clay to help the messenger remember, and sent
 him back to the lord. The lord was astounded and granted Enmerkar the favors.
@@ -91,10 +91,23 @@ nk --emit-c prog.n             # dump the generated C
 nk --to-text prog.nd           # convert dense → text
 nk install gh:user/repo        # fetch + approve + pin a package
 nk somedir/                    # directory mode (auto-discovers main + init threads)
+nk ext                         # list installed extensions (`nk ext <name>`: their ops)
 ```
 
 Text (`.n`) is the default encoding; dense (`.nd`) is an experimental
 token-optimized encoding.
+
+**Extensions** add ops without changing the compiler: a `<name>.nkext`
+manifest declares them and carries their C and JS implementations, which
+`use "name"` brings in (SPEC "Extensions"). `extensions/uruk` is the first:
+a native HTTP host — pages with templates, POST actions, a model store with
+revisions — written in ordinary `.n` files (SPEC "Uruk"). To see it serve
+the note editor from its proposal:
+
+```sh
+cd extensions/uruk/examples/notes
+nk main.n            # then open http://127.0.0.1:8080/ and sign in as alice
+```
 
 `true` and `false` are boolean values, distinct from `1` and `0` (use
 `structural_equal` to compare types as well as values). `parse_json` preserves
@@ -108,9 +121,9 @@ reference are in [`SPEC.md`](SPEC.md).
 
 **1. Postfix dataflow.** Read left to right: literals and variables are
 values; each operation consumes the values to its left and leaves its
-result for the next operation.
-values reach an operation from literals, named variables, or the previous
-operation's result. `3 4 add print` prints `7`.
+result for the next operation. Values reach an operation from literals,
+named variables, or the previous operation's result; `3 4 add print`
+prints `7`.
 
 **2. Named variables and comments.** `total!` stores a value and `total`
 reads it back. A `;` starts a comment.
@@ -325,7 +338,7 @@ scripts from performing unsafe operations.
 
 ```sh
 nks --caps                       # show effective capabilities + workspace roots
-nks --policy web fetch.n       # use a preconfigred policy
+nks --policy web fetch.n       # use a preconfigured policy
 ```
 
 `nks` defaults to the `data` policy, or set of disabled features, but ships
@@ -519,7 +532,7 @@ stderr, the die message (without the `nk: ` prefix), and the exit code.
 Boundaries:
 
 - Full op coverage: every op, including the four debug ops, works on the
-  JavaScript target. The parity suite (`bash web/tests/run_tests.sh`, 85
+  JavaScript target. The parity suite (`bash web/tests/run_tests.sh`, 100
   gates) compiles and runs every `comp/tests` gate, every example (including
   the GNU transpiler outputs), and every benchmark program on both targets and
   compares the captured streams byte for byte.

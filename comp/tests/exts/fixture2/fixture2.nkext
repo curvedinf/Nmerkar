@@ -1,0 +1,21 @@
+; fixture2 — declares `rot13` too (the first-come-first-served rule for bare
+; names: a file that uses both extensions gets the first one's `rot13`, and
+; reaches this one only as fixture2.rot13) and one op of its own.
+op rot13 1 1 usage "str → str | identity, on purpose"
+op shout 1 1 coercing usage "str → str | uppercased with !"
+c{
+static void op_fixture2_rot13(Ctx *cx) { Cell s = pop(cx); pushc(cx, s); }
+static void op_fixture2_shout(Ctx *cx) {
+  Cell s = pop(cx);
+  const char *p = uf_sptr(s);
+  size_t n = strlen(p);
+  char *r = (char *)uf_alloc(n + 2, 0);
+  for (size_t i = 0; i < n; i++) { char c = p[i]; r[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
+  r[n] = '!'; r[n + 1] = 0;
+  pushc(cx, uf_str_new(r, n + 1));
+}
+}
+js{
+function op_fixture2_rot13(rt) { rt.st.push(pop(rt, "rot13")); }
+function op_fixture2_shout(rt) { rt.st.push(S(strOf(rt, pop(rt, "shout")).toUpperCase() + "!")); }
+}

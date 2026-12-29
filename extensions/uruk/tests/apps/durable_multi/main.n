@@ -1,0 +1,23 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" "other" "str" } model
+
+"/plain/:id" plain page
+"/api/note/:id" note api
+ret serve
+
+plain: id!
+  id "Note.text" read text! show
+  id "Note.other" read other! show
+  update action
+  "<form onSubmit={update}><input name='draft'>{text}<input name='other'>{other}</form>"
+  ret html
+
+note: id!
+  id "Note.text" read text! show
+  id "Note.other" read other! show
+  ret
+
+update: id! draft! other!
+  id "Note.text" draft write
+  id "Note.other" other write
+  ret

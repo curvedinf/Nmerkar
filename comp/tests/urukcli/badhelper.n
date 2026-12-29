@@ -1,0 +1,22 @@
+; urukcli/badhelper — a template calls a label whose body reaches a server
+; operation (`read`): the label is client-reachable but not pure, so the
+; browser module must be refused with a diagnostic that names the label,
+; the line and the operation.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/" home public page
+ret serve
+
+home:
+  0 nought! show
+  "<h1>{peek(0)}</h1>"
+  ret html
+
+; pure: supplies the shown value
+zero:
+  ret 0
+
+; NOT pure: reads a model field — server-only
+peek: id!
+  ret id "Note.text" read

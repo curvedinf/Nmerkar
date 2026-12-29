@@ -17,6 +17,12 @@ if [ ! -x "$NK" ]; then
     if command -v nk >/dev/null 2>&1; then NK=nk; else echo "no nk binary (build comp/ or pass a path)"; exit 1; fi
 fi
 NK=$(command -v "$NK" || echo "$NK")
+# the tool phase runs from the throwaway work dir, so a relative compiler
+# path (as CI passes it) must be made absolute here
+case "$NK" in
+    /*) ;;
+    *) NK="$PWD/$NK" ;;
+esac
 NKS_BIN="$REPO/comp/target/release/nks"
 [ -x "$NKS_BIN" ] || NKS_BIN="$NK"
 FIX="$REPO/comp/tests/pkgs"
@@ -24,6 +30,17 @@ WORK=$(mktemp -d /tmp/nkpkg-gate.XXXXXX)
 PROJ="$WORK/proj"
 mkdir -p "$PROJ"
 export NKPKG_HOME="$WORK/store"
+# Leak guard: `nk install <source>` with no project directory pins into the
+# cwd's .nk/, so a gate run from the repo root must never touch the repo's
+# own .nk (the compiler repo is not a package consumer).
+repo_nk_state() {
+    if [ -e "$REPO/.nk" ]; then
+        (cd "$REPO/.nk" && find . -type f | sort | xargs cat) | cksum
+    else
+        echo absent
+    fi
+}
+REPO_NK_BEFORE=$(repo_nk_state)
 fails=0
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; fails=$((fails+1)); }
@@ -226,7 +243,9 @@ entry:
   "fs.read" cap print
   ret
 EOF
-out=$("$NK" install "path:$TOOLSRC" --yes --grant host.argv 2>&1); rc=$?
+# single-source install pins into the cwd's .nk/ — run it from the throwaway
+# work dir, never from wherever the gate was invoked
+out=$( (cd "$WORK" && "$NK" install "path:$TOOLSRC" --yes --grant host.argv) 2>&1); rc=$?
 expect_rc "tool install (compile-at-install)" 0 "$rc"
 echo "$out" | expect_out "tool reported" '^tool[[:space:]]*hello'
 [ -x "$NKPKG_HOME/bin/hello" ] && pass "shim installed" || fail "shim installed"
@@ -280,6 +299,10 @@ rm -rf "$PROJ/.nk"
 out=$("$NK" install "$PROJ" --yes 2>&1); rc=$?
 expect_rc "tampered content rejected" 1 "$rc"
 echo "$out" | expect_out "tamper message" 'signature verification FAILED'
+
+[ -e "$WORK/.nk/lock" ] && pass "single-source install pinned under its cwd" || fail "single-source install pinned under its cwd"
+REPO_NK_AFTER=$(repo_nk_state)
+[ "$REPO_NK_AFTER" = "$REPO_NK_BEFORE" ] && pass "repo .nk untouched" || fail "repo .nk touched (a pin leaked into the repo)"
 
 rm -rf "$WORK"
 echo "----"

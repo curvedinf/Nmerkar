@@ -1,0 +1,161 @@
+# conformance.tsv — one case per line, tab-separated:
+#   <program body>\t<out|die|die-any>\t<expected stdout line | expected stderr substring>
+# `\n` in a body is a newline. `out`: exit 0 and print the line. `die`: exit non-zero with the
+# text in stderr and the SAME stderr on the JavaScript target. `die-any`: both targets die with
+# the text, but their messages may differ (invalid-type diagnostics are not aligned between
+3 4 add	out	7
+10 3 sub	out	7
+6 7 mul	out	42
+7 2 div	out	3
+7.0 2 div	out	3.5
+7 2 rem	out	1
+2 10 pow	out	1024
+16 sqrt	out	4
+1 2 lt	out	1
+2 2 lte	out	1
+3 2 gt	out	1
+1 2 gte	out	0
+5 5 eq	out	1
+true 1 structural_equal	out	0
+1 1 structural_equal	out	1
+1 1 structural_not_equal	out	0
+0 not	out	1
+"x" not	out	0
+6 3 and	out	2
+6 3 or	out	7
+6 3 xor	out	5
+1 4 shl	out	16
+256 4 shr	out	16
+0 bnot	out	-1
+1 0 orelse	out	1
+0 7 orelse	out	7
+5 inc	out	6
+5 dec	out	4
+9223372036854775807 1 add	out	-9223372036854775808
+1 0 div	die	division by zero
+[1 2 3] 9 get	die	out of bounds
+0 check	die	check failed
+1 2 get	die-any	handle is null
+"5" "3" add	out	8
+"5" 3 add	out	8
+"7" 2 mul	out	14
+3.9 int cast	out	3
+"42" int cast	out	42
+2.7 int _cast	out	2
+"ab" "cd" concat	out	abcd
+"hello" length	out	5
+"hello" 1 3 slice	out	el
+"Hello" uppercase	out	HELLO
+"Hello" lowercase	out	hello
+"  hi  " trim	out	hi
+"a,b,c" "," split	out	["a","b","c"]
+["a" "b"] "," join	out	a,b
+"hello" "ll" find	out	2
+"hello" "l" "L" replace_all	out	heLLo
+"hello" "he" starts_with	out	1
+"hello" "lo" ends_with	out	1
+"42abc" parse_int	out	42
+"3.5" parse_float	out	3.5
+42 format_int	out	42
+7 "q" "x=%d y=%s" format	out	x=7 y=q
+# v16.2 effect coverage pins: the format directive count decides the pops on
+# both targets (`%%` pops nothing, `*` pops a width), split/slice keep their
+# documented shapes, and >16 directives dies before any pop
+"100%%" format	out	100%
+5 7 "%*d" format	out	    7
+"%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d" format	die	FMT: too many args
+"a,b,c" "," split 1 2 slice	out	["b"]
+"abc" 0 get	out	97
+"a" "a" structural_equal	out	1
+"a.b" "a.*" glob_match	out	1
+"foo@bar.io" "[a-z]+@[a-z]+\.io" regex_match	out	[["foo@bar.io"],1]
+[1 2 3] length	out	3
+[1 2 3] 1 get	out	2
+[1 2 3] 2 99 set	out	99
+[1 2 3] 2 contains	out	1
+{"a" 1 "b" 2} "a" get	out	1
+{"a" 1} "z" get_or_zero	out	0
+{"a" 1 "b" 2} keys	out	["a","b"]
+{"a" 1} d!\nd "a" 5 add_to d "a" get	out	6
+[3 1 2] sort	out	[1,2,3]
+[1 2 3 4] 2 chunk	out	[[1,2],[3,4]]
+[1 2 2 3] unique	out	[1,2,3]
+[[1 2] [3]] flatten	out	[1,2,3]
+[1 2 3] 0 2 slice	out	[1,2]
+[1 2 3] 4 append	out	[1,2,3,4]
+[1 2 3] pop	out	3
+{"a" 3 "b" 9 "c" 1 } 2 top_n	out	[["b",9],["a",3]]
+0 5 range	out	[0,1,2,3,4]
+list	out	[]
+dict	out	{}
+[1 2 3] int array sum	out	6
+[1 2 3] int array 2 mul	out	[2,4,6]
+[1 2 3] int array length	out	3
+[1 2 3] int array 0 get	out	1
+[1 2 3] int array min	out	1
+[1 2 3] int array max	out	3
+[1 2 3] int array mean	out	2
+[1 2 3] int array type_of	out	5
+[1.0 2.0 8.0] float array 0.5 mul	out	[0.5,1,4]
+[1 2 3] int array 2 scalar_eq	out	<bitmap>
+[1 0 1] int array bitmap_count	out	2
+"{\"a\":[1,2]}" parse_json "a" get	out	[1,2]
+[1 2] to_json	out	[1,2]
+"true" parse_json type_of	out	21
+true type_of	out	21
+1 type_of	out	0
+1.5 type_of	out	1
+"s" type_of	out	9
+[1] type_of	out	7
+{} type_of	out	8
+sq: x!\n  ret x x mul\n[1 2 3] sq array_map	out	[1,4,9]
+big: v!\n  ret v 3 gt\n[1 2 3 4] big filter	out	[4]
+addup: a! v!\n  ret a v add\n[10 20 30] 0 addup array_reduce	out	60
+[1 2 3] : 2 mul ret array_map	out	[2,4,6]
+[3 4] ': add ret	out	7
+sq: x! y!\n  ret x y add\n3 4 'sq	out	7
+yes: ret 1\nno: ret 0\n3 4 lt yes no if_else	die	stack underflow in op_print
+yes: ret 1\nno: ret 0\n3 4 gt yes no if_else	die	stack underflow in op_print
+0 n!\n3 : n 3 lt ret : n 1 add n! consume ret while\nn	out	3
+0 t!\n5 step for\nt\nstep: i!\n  t i add t! consume\n  ret	out	10
+0 t!\n[10 20 30] sumeach for\nt\nsumeach: v!\n  t v add t!\n  ret	out	60
+0 t!\n[10 20 30] sumeach for\nt\nsumeach: v!\n  t v add t! consume\n  ret	out	60
+: 42 ret try	out	[42,1]
+: 1 0 div ret try	out	[0,0]
+1 check 7	out	7
+[1 2 3] iter collect	out	[1,2,3]
+8 channel ch!\nch 1 enqueue ch close ch dequeue	out	1
+8 channel ch!\nch 1 enqueue ch close ch dequeue	out	1
+0 atomic a!\na 3 atomic_add consume a atomic_get	out	3
+1000 bloom bl!\nbl "x" bloom_add bl "x" bloom_test	out	1
+1000 bloom bl!\nbl "x" bloom_add bl "y" bloom_test	out	0
+timer 0 gt	out	1
+memstats "gc" get	out	0
+["echo" "hi"] shell 0 get	out	hi
+@list\nsum2: self!\n  ret 99\n[1] l!\n'l.sum2	out	99
+[1 2 3] l!\n'l.length	out	3
+[1 2 3 4] l!\n2 'l.partition	out	[[1,2],[3,4]]
+{ "a" 1 } m1!\n{ "b" 2 "a" 9 } m2!\nm2 'm1.merge consume\nm1 "a" get	out	9
+{"a" 1 "b" 2} p!\n'p.pairs	out	[["a",1],["b",2]]
+yes: ret 1\nno: ret 0\n5 3 gt yes no if_else print\nret	die	stack underflow in op_print
+sign: n!\n  n 0 gt pos neg if_else\npos: ret 1\nneg: ret -1\n5 'sign	out	1
+[1 2 3] 2 top_n print\nret	die	TOPN: not a dict
+"a,b,c" s!\ns "," split consume\ns	out	a,b,c
+"ab" "a" "b" concat eq	out	1
+"a" "b" eq	out	0
+"5" 5 eq	out	1
+
+# extensions (SPEC "Extensions"): comp/tests/exts/{fixture,fixture2}
+use "fixture"\n"Uryyb" rot13	out	Hello
+use "fixture"\n"Uryyb" fixture.rot13	out	Hello
+use "fixture"\ntick tick add	out	3
+use "fixture2"\n"hi" shout	out	HI!
+use "fixture"\nuse "fixture2"\n"Uryyb" rot13	out	Hello
+use "fixture"\nuse "fixture2"\n"Uryyb" fixture2.rot13	out	Uryyb
+use "fixture2"\nuse "fixture"\n"Uryyb" rot13	out	Uryyb
+use "fixture2"\nuse "fixture"\n"Uryyb" fixture.rot13	out	Hello
+use "fixture"\ndbl:\n  ret 5 5 add\ndbl call0	out	10
+use "fixture"\n: 7 ret call0	out	7
+use "fixture"\nloc:\n  0 a!\n  3 2 mul a!\n  ret a\nloc call0	out	6
+use "fixture"\n7 n!\nn tagged	out	n=7
+use "fixture"\n5 s!\ns tagged	out	s=5

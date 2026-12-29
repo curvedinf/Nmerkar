@@ -1,4 +1,5 @@
-; t09 weave: non-fanout DAG, multi-input tasks, fanout with broadcast input
+; t09 weave: non-fanout DAG, multi-input tasks, fanout with broadcast input,
+; a task inputting one defined later in its block
 ; 1. plain DAG, multi-input task
 weave
   a:
@@ -24,4 +25,14 @@ results length print
 results sort results!
 results 0 get print
 results 4 get print
+
+; 3. a node input names a task in the block, whatever its position (SPEC
+;    "Static DAG"); only a cycle is the compile error
+weave
+  a: b!
+    ret b
+  b:
+    ret 2
+run a
+print
 ret

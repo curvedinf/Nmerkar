@@ -1,0 +1,154 @@
+; fixture — the conformance gate's extension (comp/tests/conformance.sh sets
+; NKEXTPATH to this directory's parent). Three ops cover the surface: a
+; pure string op on both targets, a stateful op on both, a gated op, and the
+; ways a fragment runs Nmerkar code: a plain call (both targets), a contained
+; call, a cross-thread call, the last contained failure's message, and a
+; callback op declared through the registry's callback convention.
+op rot13 1 1 coercing usage "str → str | ROT13"
+op tick 0 1 usage "→ int | a process-wide counter, starting at 1"
+op secret 1 1 cap=proc js=no usage "any → int | gated on proc"
+op call0 1 1 usage "fn → r | calls the label with no arguments"
+op tagged 1 2 push-source-name usage "v → name=v | the name of the variable stored or loaded just before, with the value"
+op safe 1 2 js=no usage "fn → r ok | contained: a die yields 0 0 and the process survives"
+op spin 1 1 js=no usage "fn → r | calls the label on a fresh context in another thread and joins"
+op safe1 2 2 js=no usage "arg fn → r ok | contained call with one argument and the label's own frame"
+op err 0 1 js=no usage "→ str | the message of the last contained failure on this thread"
+op hostdie 1 2 js=no usage "n → delta ok | contained host code (uf_try_host): with n = 1 it dies between UF_PROTECT and its UF_UNPROTECT; delta is the protect depth it left behind (always 0)"
+op each 2 0 callback=2:0:1 callback-op callback-name=each js=no usage "xs f → | calls f with each element"
+c{
+static long fx_ticks = 0;
+static void op_fixture_rot13(Ctx *cx) {
+  Cell s = pop(cx);
+  const char *p = uf_sptr(s);
+  size_t n = strlen(p);
+  char *r = (char *)uf_alloc(n + 1, 0);
+  for (size_t i = 0; i < n; i++) {
+    char c = p[i];
+    if (c >= 'a' && c <= 'z') c = (char)('a' + (c - 'a' + 13) % 26);
+    else if (c >= 'A' && c <= 'Z') c = (char)('A' + (c - 'A' + 13) % 26);
+    r[i] = c;
+  }
+  r[n] = 0;
+  pushc(cx, uf_str_new(r, n));
+}
+static void op_fixture_tick(Ctx *cx) { pushi(cx, (int64_t)++fx_ticks); }
+static void op_fixture_secret(Ctx *cx) { pushi(cx, 42); }
+
+/* ---- running Nmerkar code from a fragment (SPEC "Extensions") ---- */
+/* A label reference is a fn cell; nk_spawn_frame gives its frame size from
+   the emitted table; uf_call_fn re-enters the interpreter for the call and
+   returns when the label's ret pops the frame this pushed. */
+static void op_fixture_call0(Ctx *cx) {
+  Cell f = pop(cx);
+  uf_call_fn(cx, f, nk_spawn_frame(uf_fn_addr(f)), -1, 0);
+}
+/* push-source-name: the compiler pushed the source variable's name just
+   before the op, so it arrives above the value */
+static void op_fixture_tagged(Ctx *cx) {
+  Cell nm = pop(cx), v = pop(cx);
+  const char* n = uf_sptr(nm);
+  char b[160];
+  snprintf(b, sizeof(b), "%s=%lld", n, (long long)uf_i(v));
+  pushc(cx, uf_str_new(b, strlen(b)));
+}
+/* uf_try_once is the contained form: 1 and the result, or 0 after a die
+   (uf_die_last then holds its message). */
+static void op_fixture_safe(Ctx *cx) {
+  Cell f = pop(cx), r;
+  if (uf_try_once(cx, f, &r)) { pushc(cx, r); pushi(cx, 1); }
+  else { pushi(cx, 0); pushi(cx, 0); }
+}
+/* uf_try_call: the contained form with arguments and the label's frame */
+static void op_fixture_safe1(Ctx *cx) {
+  Cell f = pop(cx), r;
+  if (uf_try_call(cx, f, nk_spawn_frame(uf_fn_addr(f)), 1, &r)) { pushc(cx, r); pushi(cx, 1); }
+  else { pushi(cx, 0); pushi(cx, 0); }
+}
+typedef struct { Cell fn; Ring* r; } FxJob;
+static void* fx_worker(void* arg) {
+  FxJob* g = (FxJob*)arg;
+  Ctx* c = ctx_new(1 << 16, 1 << 12);
+  uf_call_fn(c, g->fn, nk_spawn_frame(uf_fn_addr(g->fn)), -1, 0);
+  Cell r = c->sp > 0 ? c->ds[c->sp - 1] : uf_mki(0);
+  ring_enq(g->r, r);
+  ring_close(g->r);
+  ctx_free(c);
+  free(g);
+  uf_gc_worker_leave();
+  return 0;
+}
+static void op_fixture_spin(Ctx *cx) {
+  Cell f = pop(cx);
+  (void)uf_fn(f);
+  Ring* r = uf_ring_new(1);
+  FxJob* g = (FxJob*)malloc(sizeof(FxJob));
+  if (!g) die("out of memory");
+  g->fn = f; g->r = r;
+  uf_gc_worker_enter();
+  pthread_t th;
+  if (pthread_create(&th, 0, fx_worker, g)) { ring_close(r); uf_gc_worker_leave(); die("SPIN: thread"); }
+  Cell out;
+  ring_deq1(r, &out);
+  pthread_join(th, 0);
+  pushc(cx, out);
+}
+static void op_fixture_err(Ctx *cx) {
+  const char* m = uf_die_last();
+  pushc(cx, uf_str_new(m, strlen(m)));
+}
+/* uf_try_host: the host's own code, contained. It answers through `arg`
+   and leaves the data stack and the protect stack as it found them — also
+   when it dies between a UF_PROTECT and its UF_UNPROTECT, which the
+   containment unwinds. */
+typedef struct { Ctx* cx; int die; } FxHost;
+static void fx_host(void* p) {
+  FxHost* h = (FxHost*)p;
+  Cell keep = uf_mkp(uf_dyn_new(2));
+  UF_PROTECT((void**)(void*)&keep.i);
+  pushc(h->cx, keep); /* left behind: the call restores the stack */
+  if (h->die) die("host died with a protection open");
+  UF_UNPROTECT();
+}
+static void op_fixture_hostdie(Ctx *cx) {
+  int mode = (int)pop(cx).i;
+  int depth = uf_tr_depth();
+  long sp = cx->sp;
+  FxHost h;
+  h.cx = cx;
+  h.die = mode != 0;
+  int ok = uf_try_host(cx, fx_host, &h);
+  int restored = cx->sp == sp; /* before this op pushes its own two answers */
+  pushi(cx, (int64_t)(uf_tr_depth() - depth));
+  pushi(cx, (int64_t)(ok && restored));
+}
+static void op_fixture_each(Ctx *cx) {
+  Cell f = pop(cx), l = pop(cx);
+  Hdr* a = uf_handle(l, "each");
+  if (a->tag != HT_DYN) die("each: a list");
+  Dyn* d = (Dyn*)a;
+  UF_PROTECT((void**)(void*)&l.i);
+  for (uint64_t i = 0; i < d->len; i++) { pushc(cx, d->data[i]); uf_call_fn(cx, f, 0, -1, 1); }
+  UF_UNPROTECT();
+}
+}
+js{
+function op_fixture_rot13(rt) {
+  var s = strOf(rt, pop(rt, "rot13")), o = "";
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charAt(i), b = c.charCodeAt(0);
+    if (b >= 97 && b <= 122) c = String.fromCharCode(97 + (b - 97 + 13) % 26);
+    else if (b >= 65 && b <= 90) c = String.fromCharCode(65 + (b - 65 + 13) % 26);
+    o += c;
+  }
+  rt.st.push(S(o));
+}
+var fx_ticks = 0;
+function op_fixture_tick(rt) { rt.st.push(I(BigInt(++fx_ticks))); }
+/* preludeCall is the JS runtime's form of uf_call_fn: awaited, with the
+   cell's declared arity checked against what the caller provides */
+async function op_fixture_call0(rt) { var f = pop(rt, "call0"); await preludeCall(rt, f.v, 0); }
+function op_fixture_tagged(rt) {
+  var nm = strOf(rt, pop(rt, "tagged")), v = pop(rt, "tagged");
+  rt.st.push(S(nm + "=" + String(iOf(v))));
+}
+}

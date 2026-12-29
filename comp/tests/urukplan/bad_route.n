@@ -1,0 +1,12 @@
+; urukplan/bad_route — two handlers for one route: the host rejects it at
+; registration (page.c uruk_route_register); the build rejects it first.
+use "uruk"
+"/notes/:id" editor page
+"/notes/:id" other page
+ret serve
+
+editor: id!
+  "<p>one</p>" ret html
+
+other: id!
+  "<p>two</p>" ret html

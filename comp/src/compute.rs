@@ -248,8 +248,8 @@ pub fn gpu_enablement(device: &str, extra_kernels: &[(String, String)]) -> Optio
 }
 
 /// True when the parsed program contains at least one GPU-eligible helper.
-pub fn program_gpu_relevant(p: &crate::ast::Parsed) -> bool {
-    p.ins.iter().any(|i| matches!(i, crate::ast::Ins::Simple(h) if is_gpu_eligible(h)))
+pub fn program_gpu_relevant(p: &crate::ast::Program) -> bool {
+    p.ops().any(|i| matches!(i, crate::ast::Ins::Simple(h) if is_gpu_eligible(h)))
 }
 
 pub fn is_gpu_eligible(h: &str) -> bool {
@@ -491,11 +491,11 @@ pub fn task_glsl(name: &str, ninputs: usize, expr: &TExpr) -> String {
 }
 
 /// Analyze all weave tasks in a parsed program; returns the compilable ones.
-pub fn analyze_tasks(p: &crate::ast::Parsed) -> Vec<TaskKernel> {
+pub fn analyze_tasks(p: &crate::ast::Program) -> Vec<TaskKernel> {
     use crate::ast::Ins;
     // collect task entry pcs from every Weave
     let mut task_pcs: Vec<(usize, String)> = Vec::new();
-    for ins in &p.ins {
+    for ins in p.ops() {
         if let Ins::Weave(ms) = ins {
             for m in ms {
                 task_pcs.push((m.pc, m.name.clone()));
@@ -506,7 +506,12 @@ pub fn analyze_tasks(p: &crate::ast::Parsed) -> Vec<TaskKernel> {
     let dbg = std::env::var("UF_DEBUG_TASK").is_ok();
     for (tpc, tname) in task_pcs {
         if let Some((ninputs, expr)) = analyze_one_task(p, tpc) {
-            let name = format!("task_{}", fnv(&tname));
+            // unique per task ENTRY, not per task name: two weaves may reuse
+            // a name (`a` in each), and one name made two definitions of the
+            // same `uf_spv_task_…` array, so the generated C did not compile
+            // under the default (GPU) device. The entry pc separates them, as
+            // it does the labels (WeaveMeta::pc); dispatch is by table index.
+            let name = format!("task_{}_{}", fnv(&tname), tpc);
             let glsl = task_glsl(&name, ninputs, &expr);
             if dbg { eprintln!("[task] {} FUSED ({} inputs)", tname, ninputs); }
             out.push(TaskKernel { pc: tpc, ninputs, expr, name, glsl });
@@ -514,7 +519,7 @@ pub fn analyze_tasks(p: &crate::ast::Parsed) -> Vec<TaskKernel> {
             let stop = analyze_stop_at(p, tpc);
             eprintln!("[task] {} declined near ins {} of {}: {:?}", tname, stop.0, stop.1, stop.2.map(|x| format!("{:?}", x)).unwrap_or("end".into()));
             if std::env::var("UF_DEBUG_TASK2").is_ok() {
-                for j in tpc..(tpc+10).min(p.ins.len()) { eprintln!("   ins[{}] = {:?}", j, p.ins[j]); }
+                for j in tpc..(tpc+10).min(p.ins.len()) { eprintln!("   ins[{}] = {:?}", j, p.ins[j].op); }
             }
         }
     }
@@ -522,18 +527,18 @@ pub fn analyze_tasks(p: &crate::ast::Parsed) -> Vec<TaskKernel> {
 }
 
 /// Debug helper: where does the simulation stop?
-fn analyze_stop_at(p: &crate::ast::Parsed, tpc: usize) -> (usize, usize, Option<crate::ast::Ins>) {
+fn analyze_stop_at(p: &crate::ast::Program, tpc: usize) -> (usize, usize, Option<crate::ast::Ins>) {
     use crate::ast::Ins;
     let end = p.ins.len();
     let mut i = tpc;
     while i < end {
-        match &p.ins[i] {
+        match &p.ins[i].op {
             Ins::Ret => return (i, end, None),
             _ => {}
         }
         i += 1;
     }
-    (tpc, end, p.ins.get(tpc).cloned())
+    (tpc, end, p.op(tpc).cloned())
 }
 
 #[allow(dead_code)]
@@ -544,7 +549,7 @@ fn task_dbg_none(l: u32) -> Option<(usize, TExpr)> {
     None
 }
 
-fn analyze_one_task(p: &crate::ast::Parsed, tpc: usize) -> Option<(usize, TExpr)> {
+fn analyze_one_task(p: &crate::ast::Program, tpc: usize) -> Option<(usize, TExpr)> {
     use crate::ast::Ins;
     use std::collections::HashMap;
     #[derive(Clone)]
@@ -560,23 +565,23 @@ fn analyze_one_task(p: &crate::ast::Parsed, tpc: usize) -> Option<(usize, TExpr)
     let mut locals: HashMap<Slot, V> = HashMap::new();
     // input binds: the guarded param pops at the task start. They bind in
     // reverse (first bind pops the last-pushed input). Task labels don't get
-    // a label_params entry (only plain labels do), so count the leading
+    // declare parameters (only plain labels do), so count the leading
     // guarded binds directly.
     let mut params = 0usize;
-    while p.param_pcs.contains_key(&(tpc + params)) {
+    while p.ins.get(tpc + params).map_or(false, |r| r.param_guard.is_some()) {
         params += 1;
     }
     let mut inputs_left = params;
     let mut i = tpc;
     let end = p.ins.len();
     while i < end {
-        let ins = &p.ins[i];
+        let ins = &p.ins[i].op;
         // stop at the task's ret
         match ins {
             Ins::Ret => break,
             _ => {}
         }
-        if p.param_pcs.contains_key(&i) {
+        if p.ins[i].param_guard.is_some() {
             // guarded input bind (name-based pre-resolution or resolved slot)
             if inputs_left == 0 {
                 return task_dbg_none(line!());
@@ -665,18 +670,6 @@ pub fn static_kernel_count() -> usize {
     shader_library().len()
 }
 
-// registry consumed by gen.rs (single-threaded compiler)
-static TASK_KERNELS: std::sync::OnceLock<Vec<TaskKernel>> = std::sync::OnceLock::new();
-pub fn register_task_kernels(ks: Vec<TaskKernel>) {
-    let _ = TASK_KERNELS.set(ks);
-}
-pub fn task_kernel_at(pc: usize) -> Option<(usize, usize)> {
-    // returns (kernel_table_index, ninputs)
-    TASK_KERNELS.get().and_then(|ks| {
-        ks.iter().position(|k| k.pc == pc).map(|i| (static_kernel_count() + i, ks[i].ninputs))
-    })
-}
-
 // ---------------- elementwise region fusion (v13.2) ----------------
 // A maximal straight-line run of eligible instructions ANYWHERE (not just
 // weave task bodies) whose net effect is
@@ -714,11 +707,6 @@ pub enum RegionInput {
     Global(String),
 }
 
-static REGION_KERNELS: std::sync::OnceLock<Vec<RegionKernel>> = std::sync::OnceLock::new();
-pub fn register_region_kernels(ks: Vec<RegionKernel>) {
-    let _ = REGION_KERNELS.set(ks);
-}
-
 /// Everything gen.rs needs to emit the fused block for a region at `pc`.
 pub struct RegionGen {
     pub kidx: usize,             // kernel table index (after static + task kernels)
@@ -730,34 +718,52 @@ pub struct RegionGen {
                                     // dispatch length (guards[0] when inputs empty)
     pub c_exprs: Vec<String>,    // elementwise exprs as C over _a0.._a(n-1) at index _i
 }
-/// All registered (pc, end_pc) ranges — gen jumps over them when the fused
-/// block succeeds; the covered instructions remain the decline path.
-pub fn region_ranges() -> Vec<(usize, usize)> {
-    REGION_KERNELS
-        .get()
-        .map(|ks| ks.iter().map(|k| (k.pc, k.end_pc)).collect())
-        .unwrap_or_default()
+
+/// The fused kernels one program's compute analysis produced — a value the
+/// driver hands to codegen. No process-global registry: compiling two
+/// programs in one process cannot cross-talk, and codegen is a function of
+/// its arguments.
+#[derive(Clone, Debug, Default)]
+pub struct GpuPlan {
+    /// Weave-task kernels. Populated only when the GPU path is enabled — the
+    /// fused dispatch at a task's entry is GPU-only.
+    pub tasks: Vec<TaskKernel>,
+    /// Elementwise region kernels: fused on the CPU always, on the GPU when
+    /// enabled (gen guards the GPU try in `#ifdef NK_GPU`).
+    pub regions: Vec<RegionKernel>,
 }
-pub fn region_at(pc: usize) -> Option<RegionGen> {
-    REGION_KERNELS.get().and_then(|ks| {
-        ks.iter().position(|k| k.pc == pc).map(|i| {
-            let base = static_kernel_count()
-                + TASK_KERNELS.get().map(|t| t.len()).unwrap_or(0);
+
+impl GpuPlan {
+    /// `(kernel-table index, ninputs)` for a fused task whose body entry is `pc`.
+    pub fn task_kernel_at(&self, pc: usize) -> Option<(usize, usize)> {
+        self.tasks
+            .iter()
+            .position(|k| k.pc == pc)
+            .map(|i| (static_kernel_count() + i, self.tasks[i].ninputs))
+    }
+
+    /// All `(pc, end_pc)` ranges — gen jumps over them when the fused block
+    /// succeeds; the covered instructions remain the decline path.
+    pub fn region_ranges(&self) -> Vec<(usize, usize)> {
+        self.regions.iter().map(|k| (k.pc, k.end_pc)).collect()
+    }
+
+    /// Everything gen.rs needs to emit the fused block for a region at `pc`.
+    pub fn region_at(&self, pc: usize) -> Option<RegionGen> {
+        self.regions.iter().position(|k| k.pc == pc).map(|i| {
+            let base = static_kernel_count() + self.tasks.len();
+            let k = &self.regions[i];
             RegionGen {
                 kidx: base + i,
-                inputs: ks[i].inputs.clone(),
-                end_pc: ks[i].end_pc,
-                out_locals: ks[i].exprs.iter().map(|(b, _)| b.clone()).collect(),
-                guards: ks[i].guards.clone(),
-                len_shared: if ks[i].inputs.is_empty() {
-                    ks[i].guards.first().cloned()
-                } else {
-                    None
-                },
-                c_exprs: ks[i].exprs.iter().map(|(_, e)| expr_to_c(e)).collect(),
+                inputs: k.inputs.clone(),
+                end_pc: k.end_pc,
+                out_locals: k.exprs.iter().map(|(b, _)| b.clone()).collect(),
+                guards: k.guards.clone(),
+                len_shared: if k.inputs.is_empty() { k.guards.first().cloned() } else { None },
+                c_exprs: k.exprs.iter().map(|(_, e)| expr_to_c(e)).collect(),
             }
         })
-    })
+    }
 }
 
 fn expr_uses_input(e: &TExpr) -> bool {
@@ -881,10 +887,10 @@ pub fn region_glsl(ninputs: usize, exprs: &[(OutBind, TExpr)]) -> String {
 }
 
 /// Analyze the whole program for fusable elementwise regions.
-pub fn analyze_regions(p: &crate::ast::Parsed) -> Vec<RegionKernel> {
+pub fn analyze_regions(p: &crate::ast::Program) -> Vec<RegionKernel> {
     use std::collections::HashSet;
     if std::env::var("NK_DUMP_INS").is_ok() {
-        for (k, ins) in p.ins.iter().enumerate() {
+        for (k, ins) in p.ops().enumerate() {
             eprintln!("[ins {}] {:?}", k, ins);
         }
     }
@@ -916,7 +922,7 @@ pub fn analyze_regions(p: &crate::ast::Parsed) -> Vec<RegionKernel> {
     out
 }
 
-fn slot_read_later(p: &crate::ast::Parsed, id: usize, name: &str, from: usize) -> bool {
+fn slot_read_later(p: &crate::ast::Program, id: usize, name: &str, from: usize) -> bool {
     use crate::ast::Ins;
     // label bodies: starts at each label target, extends to the next target.
     // A read inside a body only counts as "later" when the body is referenced
@@ -939,13 +945,14 @@ fn slot_read_later(p: &crate::ast::Parsed, id: usize, name: &str, from: usize) -
     let referenced_later = |body: usize, from: usize| -> bool {
         p.ins[from.min(p.ins.len())..]
             .iter()
+            .map(|r| &r.op)
             .any(|ins| match ins {
                 Ins::PushAddr(l) => p.labels.get(l).map(|t| *t == body).unwrap_or(false),
                 _ => false,
             })
     };
     let first_label = starts.first().copied().unwrap_or(usize::MAX);
-    for (k, ins) in p.ins.iter().enumerate().skip(from.min(p.ins.len())) {
+    for (k, ins) in p.ops().enumerate().skip(from.min(p.ins.len())) {
         let hit = match ins {
             Ins::LocalGetI(i) if *i == id => true,
             Ins::LocalGet(n) if !name.is_empty() && n == name => true,
@@ -977,29 +984,29 @@ enum InSlot {
 /// recent LocalSetI) or shared var `list_name` (v14: most recent SetV) at or
 /// before instruction `before`. The binding must be fed by a literal-only
 /// ListLit ([ c0 c1 ... ] name!). Returns the constants in source order.
-fn const_list_of(p: &crate::ast::Parsed, list_slot: usize, list_name: &str, before: usize) -> Option<Vec<f64>> {
+fn const_list_of(p: &crate::ast::Program, list_slot: usize, list_name: &str, before: usize) -> Option<Vec<f64>> {
     use crate::ast::Ins;
     let mut j = before;
     while j > 0 {
         j -= 1;
-        let matches_binding = match &p.ins[j] {
+        let matches_binding = match &p.ins[j].op {
             Ins::LocalSetI(id) => *id == list_slot,
             Ins::SetV(n) => !list_name.is_empty() && n == list_name,
             _ => false,
         };
         if matches_binding {
-            if j == 0 || !matches!(&p.ins[j - 1], Ins::ListLit) {
+            if j == 0 || !matches!(&p.ins[j - 1].op, Ins::ListLit) {
                 return None;
             }
             let mut k = j - 1;
-            while k > 0 && matches!(&p.ins[k - 1], Ins::PushF(_) | Ins::PushI(_)) {
+            while k > 0 && matches!(&p.ins[k - 1].op, Ins::PushF(_) | Ins::PushI(_)) {
                 k -= 1;
             }
-            if k == 0 || !matches!(&p.ins[k - 1], Ins::ListStart) {
+            if k == 0 || !matches!(&p.ins[k - 1].op, Ins::ListStart) {
                 return None;
             }
             let mut out = Vec::new();
-            for ins in &p.ins[k..j - 1] {
+            for ins in p.ins[k..j - 1].iter().map(|r| &r.op) {
                 match ins {
                     Ins::PushF(v) => out.push(*v),
                     Ins::PushI(v) => out.push(*v as f64),
@@ -1019,7 +1026,7 @@ fn const_list_of(p: &crate::ast::Parsed, list_slot: usize, list_name: &str, befo
 /// eligible instructions only (arith, literals, GetV globals, simple local
 /// binds), terminating at Ret with exactly one value. Returns the new acc.
 fn simulate_fold_body(
-    p: &crate::ast::Parsed,
+    p: &crate::ast::Program,
     body_pc: usize,
     acc: TExpr,
     elem: f64,
@@ -1041,7 +1048,7 @@ fn simulate_fold_body(
     let mut locals: std::collections::HashMap<BSlot, V> = std::collections::HashMap::new();
     let mut i = body_pc;
     while i < p.ins.len() && i < body_pc + 128 {
-        match &p.ins[i] {
+        match &p.ins[i].op {
             Ins::Ret => break,
             Ins::Flush => {}
             Ins::PushF(v) => stack.push(V::E(TExpr::Const(*v))),
@@ -1190,7 +1197,7 @@ fn fuse_binop(h: &str, ae: TExpr, be: TExpr) -> Option<TExpr> {
 /// reads of state slots become State(i). Returns (stack, locals-after).
 #[allow(clippy::type_complexity)]
 fn sim_scalar_label(
-    p: &crate::ast::Parsed,
+    p: &crate::ast::Program,
     from: usize,
     state: &std::collections::HashMap<String, usize>,
     fl0: &std::collections::HashMap<String, TExpr>,
@@ -1202,7 +1209,7 @@ fn sim_scalar_label(
     let mut st: Vec<TExpr> = Vec::new();
     let mut j = from;
     while j < p.ins.len() {
-        match &p.ins[j] {
+        match &p.ins[j].op {
             Ins::Ret | Ins::PushAddr(_) | Ins::While | Ins::For | Ins::If | Ins::IfElse => break,
             Ins::Flush => {}
             Ins::PushF(v) => st.push(TExpr::Const(*v)),
@@ -1310,7 +1317,7 @@ fn same_expr(a: &TExpr, b: &TExpr) -> bool {
 }
 
 fn walk_one_region(
-    p: &crate::ast::Parsed,
+    p: &crate::ast::Program,
     start: usize,
     targets: &std::collections::HashSet<usize>,
 ) -> Option<(usize, Vec<RegionInput>, Vec<(OutBind, TExpr)>, Vec<String>)> {
@@ -1359,10 +1366,10 @@ fn walk_one_region(
         // followed by op_vfold whose list operand is a bound literal-only
         // list expands to N body simulations (elem = each constant), giving
         // one fused expression — the source keeps its fold shape.
-        if let Ins::PushAddr(l) = &p.ins[i] {
-            let vfold_next = matches!(p.ins.get(i + 1), Some(Ins::Simple("op_vfold")))
-                || (matches!(p.ins.get(i + 1), Some(Ins::Flush))
-                    && matches!(p.ins.get(i + 2), Some(Ins::Simple("op_vfold"))));
+        if let Ins::PushAddr(l) = &p.ins[i].op {
+            let vfold_next = matches!(p.op(i + 1), Some(Ins::Simple("op_vfold")))
+                || (matches!(p.op(i + 1), Some(Ins::Flush))
+                    && matches!(p.op(i + 2), Some(Ins::Simple("op_vfold"))));
             if vfold_next {
                 // vfold operand order is `arr init fn` (SPEC): at the fold the
                 // stack holds [.., arr, init] — init is on top.
@@ -1414,7 +1421,7 @@ fn walk_one_region(
                 inputs[list_idx] = InSlot::Phantom;
                 stack.push(V::E(acc));
                 // skip PushAddr (+ Flush when present) + op_vfold
-                i += if matches!(p.ins.get(i + 1), Some(Ins::Flush)) { 3 } else { 2 };
+                i += if matches!(p.op(i + 1), Some(Ins::Flush)) { 3 } else { 2 };
                 if stack.is_empty() {
                     clean = Some((i, inputs.clone(), written.clone(), ops, locals.clone(), final_out.clone(), guards.clone(), sums.clone()));
                 }
@@ -1423,7 +1430,7 @@ fn walk_one_region(
             break;
         }
         let stop;
-        match &p.ins[i] {
+        match &p.ins[i].op {
             Ins::Flush => {
                 stop = false;
             }
@@ -1433,7 +1440,7 @@ fn walk_one_region(
             // (per-element scalars only: Idx, consts, inlined locals).
             Ins::For => {
                 if i >= 2 {
-                    if let (Ins::PushAddr(bl), cnt_ins) = (&p.ins[i - 1], &p.ins[i - 2]) {
+                    if let (Ins::PushAddr(bl), cnt_ins) = (&p.ins[i - 1].op, &p.ins[i - 2].op) {
                         let bpc = p.labels.get(bl).copied();
                         // count: Const or a shared scalar (recorded as length guard)
                         let guard: Option<String> = match cnt_ins {
@@ -1443,12 +1450,12 @@ fn walk_one_region(
                         if let Some(bpc) = bpc {
                             // body label binds exactly one param (k)
                             let binds_ok = matches!(
-                                (p.ins.get(bpc), p.ins.get(bpc + 1)),
+                                (p.op(bpc), p.op(bpc + 1)),
                                 (Some(Ins::LocalSetI(_)) | Some(Ins::LocalSet(_)), Some(Ins::Ret)) | 
                                 (Some(Ins::LocalSetI(_)) | Some(Ins::LocalSet(_)), _)
                             );
                             if binds_ok {
-                                let k_slot: Slot = match &p.ins[bpc] {
+                                let k_slot: Slot = match &p.ins[bpc].op {
                                     Ins::LocalSetI(id) => Slot::Id(*id),
                                     Ins::LocalSet(nm) => Slot::Name(nm.clone()),
                                     _ => unreachable!(),
@@ -1470,7 +1477,7 @@ fn walk_one_region(
                                 }
                                 for_depth += 1;
                                 'forbody: while j < p.ins.len() {
-                                    match &p.ins[j] {
+                                    match &p.ins[j].op {
                                         Ins::Ret => break,
                                         Ins::Flush => {}
                                         Ins::PushF(v) => stack.push(V::E(TExpr::Const(*v))),
@@ -1553,12 +1560,12 @@ fn walk_one_region(
                                             // nested domain: [cnt, PushAddr(inner), For] at j-2..j —
                                             // inline the inner body one level deep with k = Dom(level)
                                             let nested_ok = (|| {
-                                                let (bl2, cnt2) = (&p.ins[j - 1], &p.ins[j - 2]);
+                                                let (bl2, cnt2) = (&p.ins[j - 1].op, &p.ins[j - 2].op);
                                                 let bl2 = match bl2 { Ins::PushAddr(x) => x, _ => return false };
                                                 let bpc2 = match p.labels.get(bl2) { Some(x) => *x, None => return false };
                                                 let g2 = match cnt2 { Ins::GetV(g) => Some(g.clone()), Ins::PushI(_) => None, _ => return false };
-                                                if !matches!(&p.ins[bpc2], Ins::LocalSetI(_) | Ins::LocalSet(_)) { return false; }
-                                                let k2: Slot = match &p.ins[bpc2] {
+                                                if !matches!(&p.ins[bpc2].op, Ins::LocalSetI(_) | Ins::LocalSet(_)) { return false; }
+                                                let k2: Slot = match &p.ins[bpc2].op {
                                                     Ins::LocalSetI(id) => Slot::Id(*id),
                                                     Ins::LocalSet(nm) => Slot::Name(nm.clone()),
                                                     _ => return false,
@@ -1573,7 +1580,7 @@ fn walk_one_region(
                                                 flocals.insert(k2, V::E(TExpr::Dom(dom_guards.len() - 1)));
                                                 let mut k = bpc2 + 1;
                                                 while k < p.ins.len() {
-                                                    match &p.ins[k] {
+                                                    match &p.ins[k].op {
                                                         Ins::Ret => break,
                                                         Ins::Flush => {}
                                                         Ins::PushF(v) => stack.push(V::E(TExpr::Const(*v))),
@@ -1615,7 +1622,7 @@ fn walk_one_region(
                                                             // reuse the walker's scalar call-inlining by simulating inline
                                                             // (single level, no nested whiles here)
                                                             if let Some(&tpc2) = p.labels.get(cl) {
-                                                                let arity2 = p.label_params.get(&tpc2).map(|v| v.len()).unwrap_or(0);
+                                                                let arity2 = p.param_count(tpc2);
                                                                 if arity2 == 0 || arity2 > 4 || stack.len() < arity2 { return false; }
                                                                 let mut args: Vec<TExpr> = Vec::new();
                                                                 for _ in 0..arity2 {
@@ -1624,7 +1631,7 @@ fn walk_one_region(
                                                                 let mut fl2: HashMap<Slot, V> = HashMap::new();
                                                                 let mut b2 = 0usize;
                                                                 while b2 < arity2 {
-                                                                    match p.ins.get(tpc2 + b2) {
+                                                                    match p.op(tpc2 + b2) {
                                                                         Some(Ins::LocalSetI(id)) => { fl2.insert(Slot::Id(*id), V::E(args[arity2 - 1 - b2].clone())); b2 += 1; }
                                                                         Some(Ins::LocalSet(nm)) => { fl2.insert(Slot::Name(nm.clone()), V::E(args[arity2 - 1 - b2].clone())); b2 += 1; }
                                                                         _ => break,
@@ -1635,7 +1642,7 @@ fn walk_one_region(
                                                                     let mut f2stack: Vec<TExpr> = Vec::new();
                                                                     let ok2 = (|| {
                                                                         while m < p.ins.len() {
-                                                                            match &p.ins[m] {
+                                                                            match &p.ins[m].op {
                                                                                 Ins::Ret => break,
                                                                                 Ins::Flush => {}
                                                                                 Ins::PushF(v) => f2stack.push(TExpr::Const(*v)),
@@ -1772,7 +1779,7 @@ fn walk_one_region(
             Ins::Call(l) => {
                 let mut inlined: Option<TExpr> = None;
                 if let Some(&tpc) = p.labels.get(l) {
-                    let arity = p.label_params.get(&tpc).map(|v| v.len()).unwrap_or(0);
+                    let arity = p.param_count(tpc);
                     if arity > 0 && arity <= 4 && stack.len() >= arity {
                         let mut args: Vec<TExpr> = Vec::new();
                         for _ in 0..arity {
@@ -1785,7 +1792,7 @@ fn walk_one_region(
                             let mut fl: HashMap<Slot, V> = HashMap::new();
                             let mut bound = 0usize;
                             while bound < arity {
-                                match p.ins.get(tpc + bound) {
+                                match p.op(tpc + bound) {
                                     Some(Ins::LocalSetI(id)) => { fl.insert(Slot::Id(*id), V::E(args[arity - 1 - bound].clone())); bound += 1; }
                                     Some(Ins::LocalSet(n)) => { fl.insert(Slot::Name(n.clone()), V::E(args[arity - 1 - bound].clone())); bound += 1; }
                                     _ => break,
@@ -1799,7 +1806,7 @@ fn walk_one_region(
                                     // v15: 'cond 'body while over scalar locals inside
                                     // the inlined function -> TExpr::While (mandelbrot esc)
                                     if let (Some(Ins::PushAddr(cl)), Some(Ins::PushAddr(bl)), Some(Ins::While)) =
-                                        (p.ins.get(j), p.ins.get(j + 1), p.ins.get(j + 2))
+                                        (p.op(j), p.op(j + 1), p.op(j + 2))
                                     {
                                         let cpc = p.labels.get(cl).copied();
                                         let bpc = p.labels.get(bl).copied();
@@ -1810,8 +1817,8 @@ fn walk_one_region(
                                             let mut body_assign: Vec<Slot> = Vec::new();
                                             {
                                                 let mut k = bpc;
-                                                while k < p.ins.len() && !matches!(&p.ins[k], Ins::Ret) {
-                                                    match &p.ins[k] {
+                                                while k < p.ins.len() && !matches!(&p.ins[k].op, Ins::Ret) {
+                                                    match &p.ins[k].op {
                                                         Ins::LocalSetI(id) => { let s2 = Slot::Id(*id); if !body_assign.contains(&s2) { body_assign.push(s2); } }
                                                         Ins::LocalSet(n) => { let s2 = Slot::Name(n.clone()); if !body_assign.contains(&s2) { body_assign.push(s2); } }
                                                         _ => {}
@@ -1822,8 +1829,8 @@ fn walk_one_region(
                                             let mut cond_read: Vec<Slot> = Vec::new();
                                             {
                                                 let mut k = cpc;
-                                                while k < p.ins.len() && !matches!(&p.ins[k], Ins::Ret) {
-                                                    match &p.ins[k] {
+                                                while k < p.ins.len() && !matches!(&p.ins[k].op, Ins::Ret) {
+                                                    match &p.ins[k].op {
                                                         Ins::LocalGetI(id) => { let s2 = Slot::Id(*id); if !cond_read.contains(&s2) { cond_read.push(s2); } }
                                                         Ins::LocalGet(n) | Ins::GetV(n) => { let s2 = Slot::Name(n.clone()); if !cond_read.contains(&s2) { cond_read.push(s2); } }
                                                         _ => {}
@@ -1880,7 +1887,7 @@ fn walk_one_region(
                                         }
                                         okbody = false; break 'body;
                                     }
-                                    match &p.ins[j] {
+                                    match &p.ins[j].op {
                                         Ins::Ret => break,
                                         Ins::Flush => {}
                                         Ins::PushF(v) => fstack.push(TExpr::Const(*v)),
@@ -1966,14 +1973,14 @@ fn walk_one_region(
                 let mut j = i + 1;
                 let mut ok = false;
                 while j < p.ins.len() {
-                    match &p.ins[j] {
+                    match &p.ins[j].op {
                         Ins::PushF(_) | Ins::PushI(_) | Ins::Flush => j += 1,
                         Ins::ListLit => {
                             j += 1;
-                            while matches!(p.ins.get(j), Some(Ins::Flush)) {
+                            while matches!(p.op(j), Some(Ins::Flush)) {
                                 j += 1;
                             }
-                            ok = matches!(p.ins.get(j),
+                            ok = matches!(p.op(j),
                                 Some(Ins::SetV(_)) | Some(Ins::LocalSet(_)) | Some(Ins::LocalSetI(_)));
                             j += 1;
                             break;
@@ -2052,8 +2059,8 @@ fn walk_one_region(
                 // list semantics. The stop scalar becomes the region's
                 // length guard (guards[0] when there are no array inputs).
                 "op_range"
-                    if matches!(p.ins.get(i + 1), Some(Ins::PushI(1)))
-                        && matches!(p.ins.get(i + 2), Some(Ins::Simple("op_tensor"))) =>
+                    if matches!(p.op(i + 1), Some(Ins::PushI(1)))
+                        && matches!(p.op(i + 2), Some(Ins::Simple("op_tensor"))) =>
                 {
                     let stopv = stack.pop();
                     let startv = stack.pop();
@@ -2324,7 +2331,7 @@ fn walk_one_region(
     // whenever the stop point itself doesn't
     let ends_on_bind = end_pc > start
         && matches!(
-            &p.ins[end_pc - 1],
+            &p.ins[end_pc - 1].op,
             Ins::LocalSetI(_) | Ins::LocalSet(_) | Ins::SetV(_)
         );
     if !end_at_for && (!stack.is_empty() || !ends_on_bind) {
@@ -2345,7 +2352,7 @@ fn walk_one_region(
         }
     }
     if std::env::var("NK_DEBUG_REGION2").is_ok() {
-        let ctx: Vec<String> = (start..((start+6).min(p.ins.len()))).map(|k| format!("{:?}", p.ins[k])).collect();
+        let ctx: Vec<String> = (start..((start+6).min(p.ins.len()))).map(|k| format!("{:?}", p.ins[k].op)).collect();
         eprintln!("[region?] start={} end={} stack={} ops={} inputs={} ctx={:?}",
             start, end_pc, stack.len(), ops, inputs.len(), ctx);
     }
@@ -2355,12 +2362,12 @@ fn walk_one_region(
     // the region must end on a local bind (statement boundary after a Set)
     // or on a fused For; trailing Flushes at an empty-stack boundary are
     // no-ops — trim them
-    while end_pc > start + 1 && matches!(&p.ins[end_pc - 1], Ins::Flush) {
+    while end_pc > start + 1 && matches!(&p.ins[end_pc - 1].op, Ins::Flush) {
         end_pc -= 1;
     }
-    if !end_at_for && !matches!(&p.ins[end_pc - 1], Ins::LocalSetI(_) | Ins::LocalSet(_) | Ins::SetV(_)) {
+    if !end_at_for && !matches!(&p.ins[end_pc - 1].op, Ins::LocalSetI(_) | Ins::LocalSet(_) | Ins::SetV(_)) {
         if std::env::var("NK_DEBUG_REGION2").is_ok() {
-            eprintln!("[region?] start={} bind-check failed at {}: {:?}", start, end_pc - 1, p.ins[end_pc - 1]);
+            eprintln!("[region?] start={} bind-check failed at {}: {:?}", start, end_pc - 1, p.ins[end_pc - 1].op);
         }
         return None;
     }

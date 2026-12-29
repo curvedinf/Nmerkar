@@ -1,0 +1,16 @@
+; urukcli/badprivate — a template calls a label whose body reads a global
+; (shared) variable: the browser has no such binding, so the label reaches
+; a private binding and the module must be refused with a diagnostic.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 total!
+
+"/" home public page
+ret serve
+
+home:
+  "<h1>{tally(0)}</h1>"
+  ret html
+
+tally: n!
+  ret total n add

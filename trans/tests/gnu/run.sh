@@ -20,7 +20,7 @@ UF=${UF:-$TRANSROOT/../comp/target/release/nk}
 TRANS=${TRANS:-$TRANSROOT/target/release/trans}
 [ -x "$TRANS" ] || { echo "trans binary missing; run: (cd trans && cargo build --release)"; exit 1; }
 [ -x "$UF" ] || { echo "nk binary missing; run: (cd comp && cargo build --release)"; exit 1; }
-TOOLS="cat head nl tee cksum base64 wc diff"
+TOOLS="cat head nl tee cksum base64 wc diff tr"
 # Optional filter: run only the named tools.
 [ $# -gt 0 ] && TOOLS="$*"
 EXDIR=$HERE/../../../examples/gnu
@@ -166,6 +166,11 @@ for tool in $TOOLS; do
     fold)
       check default "$T/lines.txt"
       check width40 "$T/lines.txt"
+      ;;
+    tr)
+      check translate_ab a b -- "$T/text.txt"
+      check delete_a -d a -- "$T/text.txt"
+      check squeeze_a -s a -- "$T/text.txt"
       ;;
   esac
 

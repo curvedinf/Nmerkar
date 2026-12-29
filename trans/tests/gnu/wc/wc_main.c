@@ -83,7 +83,7 @@ int main() {
     maxline = wc_maxline(name);
 
     /* Print per-file counts. Print filename when >=1 file argument given. */
-    wc_print(nl, nw, nb, maxline, flags, name, nfiles > 0);
+    wc_print(nl, nw, nb, maxline, flags, name, nfiles > 0, 1);
 
     total_nl = total_nl + nl;
     total_nw = total_nw + nw;
@@ -99,11 +99,11 @@ int main() {
     nw = wc_words(tmpname);
     nb = wc_bytes(tmpname);
     maxline = wc_maxline(tmpname);
-    wc_print(nl, nw, nb, maxline, flags, "", 0);
+    wc_print(nl, nw, nb, maxline, flags, "", 0, 7);
   }
 
   if (nfiles > 1) {
-    wc_print(total_nl, total_nw, total_nb, total_max, flags, "total", 1);
+    wc_print(total_nl, total_nw, total_nb, total_max, flags, "total", 1, 1);
   }
 
   return 0;

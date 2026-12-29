@@ -156,7 +156,7 @@ v8 0 lt i37 if
 v7 'wc_words v9! 
 v7 'wc_bytes v10! 
 v7 'wc_maxline v11! 
-v8 v9 v10 v11 v0 v7 v2 0 gt 'wc_print 
+v8 v9 v10 v11 v0 v7 v2 0 gt 1 'wc_print 
 v3 v8 add v3! 
 v4 v9 add v4! 
 v5 v10 add v5! 
@@ -187,10 +187,10 @@ v13 'wc_lines v8!
 v13 'wc_words v9! 
 v13 'wc_bytes v10! 
 v13 'wc_maxline v11! 
-v8 v9 v10 v11 v0 "" 0 'wc_print 
+v8 v9 v10 v11 v0 "" 0 7 'wc_print 
 0 ret
 i42:
-v3 v4 v5 v6 v0 "total" 1 'wc_print 
+v3 v4 v5 v6 v0 "total" 1 1 'wc_print 
 0 ret
 c39:
 0 ret
@@ -377,8 +377,8 @@ v39 10 div v39!
 0 ret
 c78:
 0 ret
-; fn wc_print(nl, nw, nb, maxline, flags, name, print_name) @ wc_wc.c:112
-; params: nl=v41 nw=v42 nb=v43 maxline=v44 flags=v45 name=v46 print_name=v47
+; fn wc_print(nl, nw, nb, maxline, flags, name, print_name, min_width) @ wc_wc.c:112
+; params: nl=v41 nw=v42 nb=v43 maxline=v44 flags=v45 name=v46 print_name=v47 min_width=v48
 wc_print:
 v41!
 v42!
@@ -387,107 +387,147 @@ v44!
 v45!
 v46!
 v47!
-v45 1 and 0 eq not v48! ; has_l
-v45 2 and 0 eq not v49! ; has_w
-v45 4 and 0 eq not v50! ; has_c
-v45 8 and 0 eq not v51! ; has_m
-v45 16 and 0 eq not v52! ; has_L
-1 v53! ; width
-; d = v54
+v48!
+v45 1 and 0 eq not v49! ; has_l
+v45 2 and 0 eq not v50! ; has_w
+v45 4 and 0 eq not v51! ; has_c
+v45 8 and 0 eq not v52! ; has_m
+v45 16 and 0 eq not v53! ; has_L
+1 v54! ; width
+0 v55! ; ncounts
+; d = v56
 v45 0 eq i83 if
-fr c88 b89 if_else
+v49 i84 if
+v50 i85 if
+v51 i86 if
+v52 i87 if
+v53 i88 if
+v45 0 eq i89 if
+fr c96 b97 if_else
 fr rv mul frv! 0 fr! ret frv
 i83:
-v41 'num_digits v54! 
-v54 v53 gt i84 if
-v42 'num_digits v54! 
-v54 v53 gt i85 if
-v43 'num_digits v54! 
-v54 v53 gt i86 if
-"%*d %*d %*d" v53 v41 v53 v42 v53 v43 6 'printf 
-v47 i87 if
-"\n" 0 'printf 
-0 rv! 1 fr! 0 ret
+3 v55! 
+0 ret
 i84:
-v54 v53! 
+v55 1 add v55! 
 0 ret
 i85:
-v54 v53! 
+v55 1 add v55! 
 0 ret
 i86:
-v54 v53! 
+v55 1 add v55! 
 0 ret
 i87:
-" " 0 'printf 
-"%s" v46 1 'printf 
+v55 1 add v55! 
 0 ret
-b89:
-v48 i90 if
-v49 i92 if
-v50 i94 if
-v51 i96 if
-v52 i98 if
-v48 i100 if
-v49 i101 if
-v50 i102 if
-v51 i103 if
-v52 i104 if
-v47 i105 if
+i88:
+v55 1 add v55! 
+0 ret
+i89:
+v41 'num_digits v56! 
+v56 v54 gt i90 if
+v42 'num_digits v56! 
+v56 v54 gt i91 if
+v43 'num_digits v56! 
+v56 v54 gt i92 if
+v55 1 gt i93 if
+"%*d %*d %*d" v54 v41 v54 v42 v54 v43 6 'printf 
+v47 i95 if
 "\n" 0 'printf 
 0 rv! 1 fr! 0 ret
 i90:
-v41 'num_digits v54! 
-v54 v53 gt i91 if
+v56 v54! 
 0 ret
 i91:
-v54 v53! 
+v56 v54! 
 0 ret
 i92:
-v42 'num_digits v54! 
-v54 v53 gt i93 if
+v56 v54! 
 0 ret
 i93:
-v54 v53! 
+v54 1 eq i94 if
 0 ret
 i94:
-v43 'num_digits v54! 
-v54 v53 gt i95 if
+v48 v54! 
 0 ret
 i95:
-v54 v53! 
-0 ret
-i96:
-v43 'num_digits v54! 
-v54 v53 gt i97 if
-0 ret
-i97:
-v54 v53! 
-0 ret
-i98:
-v44 'num_digits v54! 
-v54 v53 gt i99 if
-0 ret
-i99:
-v54 v53! 
-0 ret
-i100:
-"%*d" v53 v41 2 'printf 
-0 ret
-i101:
-"%*d" v53 v42 2 'printf 
-0 ret
-i102:
-"%*d" v53 v43 2 'printf 
-0 ret
-i103:
-"%*d" v53 v43 2 'printf 
-0 ret
-i104:
-"%*d" v53 v44 2 'printf 
-0 ret
-i105:
 " " 0 'printf 
 "%s" v46 1 'printf 
 0 ret
-c88:
+b97:
+v49 i98 if
+v50 i100 if
+v51 i102 if
+v52 i104 if
+v53 i106 if
+v55 1 gt i108 if
+v49 i110 if
+v50 i111 if
+v51 i112 if
+v52 i113 if
+v53 i114 if
+v47 i115 if
+"\n" 0 'printf 
+0 rv! 1 fr! 0 ret
+i98:
+v41 'num_digits v56! 
+v56 v54 gt i99 if
+0 ret
+i99:
+v56 v54! 
+0 ret
+i100:
+v42 'num_digits v56! 
+v56 v54 gt i101 if
+0 ret
+i101:
+v56 v54! 
+0 ret
+i102:
+v43 'num_digits v56! 
+v56 v54 gt i103 if
+0 ret
+i103:
+v56 v54! 
+0 ret
+i104:
+v43 'num_digits v56! 
+v56 v54 gt i105 if
+0 ret
+i105:
+v56 v54! 
+0 ret
+i106:
+v44 'num_digits v56! 
+v56 v54 gt i107 if
+0 ret
+i107:
+v56 v54! 
+0 ret
+i108:
+v54 1 eq i109 if
+0 ret
+i109:
+v48 v54! 
+0 ret
+i110:
+"%*d" v54 v41 2 'printf 
+0 ret
+i111:
+"%*d" v54 v42 2 'printf 
+0 ret
+i112:
+"%*d" v54 v43 2 'printf 
+0 ret
+i113:
+"%*d" v54 v43 2 'printf 
+0 ret
+i114:
+"%*d" v54 v44 2 'printf 
+0 ret
+i115:
+" " 0 'printf 
+"%s" v46 1 'printf 
+0 ret
+c96:
 0 ret

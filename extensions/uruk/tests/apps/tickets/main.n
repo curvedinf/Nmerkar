@@ -1,0 +1,14 @@
+use "uruk"
+"/api" ticket_api api
+ret serve
+
+measure: text!
+  ret text length
+
+ticket_api:
+  "hello" measure "default" on job ticket!
+  'ticket.result r! show
+  'ticket.status st! show
+  'ticket.events evs! show
+  'ticket.cancel c! show
+  ret

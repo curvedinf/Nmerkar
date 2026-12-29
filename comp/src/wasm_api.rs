@@ -22,9 +22,11 @@
 //!
 //! Panic contract: on wasm32-unknown-unknown a panic aborts the instance
 //! (this toolchain's panic_unwind crate does not support unwinding, so
-//! catch_unwind cannot fire). nk_js_compile installs a panic hook that
-//! writes the panic message, NUL-terminated, into the message region
-//! before the abort. The JS glue detects the throw at the call site,
+//! catch_unwind cannot fire). A front-end pass's user error is not a panic
+//! (try_compile_js returns it) and takes the status-1 return above. The
+//! stages that still panic — lexing, parsing, codegen — rely on the hook:
+//! nk_js_compile installs a panic hook that writes the panic message,
+//! NUL-terminated, into the message region before the abort. The JS glue detects the throw at the call site,
 //! reads the region, and re-instantiates the module; the old instance is
 //! dead and must be dropped.
 
@@ -163,9 +165,11 @@ pub extern "C" fn nk_js_compile(src: u32, len: u32) -> u32 {
     };
     // If this toolchain gains wasm32 unwinding, this path handles errors
     // without the hook; on 1.90 it cannot fire (see module docs).
-    let compiled = catch_unwind(AssertUnwindSafe(|| crate::compile_js(text)));
+    let compiled = catch_unwind(AssertUnwindSafe(|| crate::try_compile_js(text)));
     let out: (u8, String) = match compiled {
-        Ok(js) => (0, js),
+        Ok(Ok(js)) => (0, js),
+        // a front-end pass's diagnostic: returned, so no abort is needed
+        Ok(Err(d)) => (1, d.message),
         Err(payload) => (1, payload_msg(payload)),
     };
     let mut buf = Vec::with_capacity(1 + out.1.len() + 1);

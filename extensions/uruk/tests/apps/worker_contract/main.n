@@ -1,0 +1,75 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/api/run/:which" runworker api
+"/api/jobstring" jobstring api
+"/api/jobnegative" jobnegative api
+"/api/joblarge" joblarge api
+"/api/jobgood" jobgood api
+"/api/note/:id" note api
+"/plain/:id" plain page
+"string" badstring worker
+"negative" badnegative worker
+"large" badlarge worker
+"good" goodcount worker
+
+weave
+  source:
+    ret input
+  checked: source!
+    ret source "string" read
+  total: checked!
+    ret checked 1 add
+save stringweave!
+ret serve
+
+badstring: text!
+  ret "2"
+
+badnegative: text!
+  ret -1
+
+badlarge: text!
+  ret 2147483648
+
+goodcount: text!
+  ret 2
+
+runworker: which!
+  "x" which read r! show
+  ret
+
+jobstring:
+  "x" stringweave "default" on job t!
+  t result r! show
+  ret
+
+jobnegative:
+  "x" badnegative "default" on job t!
+  t result r! show
+  ret
+
+joblarge:
+  "x" badlarge "default" on job t!
+  t result r! show
+  ret
+
+jobgood:
+  "x" goodcount "default" on job t!
+  t result r! show
+  ret
+
+note: id!
+  id "Note.text" read text! show
+  ret
+
+plain: id!
+  id "Note.text" read text! show
+  updateText action
+  "<form onSubmit={updateText}><textarea name='draft'>{text}</textarea></form>"
+  ret html
+
+updateText: id! draft!
+  id "Note.text" draft write
+  id badnegative "default" on job consume
+  ret

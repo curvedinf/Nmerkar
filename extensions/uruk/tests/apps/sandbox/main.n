@@ -1,0 +1,8 @@
+use "uruk"
+"/" home public page
+ret serve
+
+home:
+  ["echo" "hi"] shell consume
+  "<p>ok</p>"
+  ret html

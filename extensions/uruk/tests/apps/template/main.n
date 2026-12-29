@@ -1,0 +1,70 @@
+; template — the renderer's destinations, for tests/template.sh: text, an
+; attribute, a text element, a raw-text element, a comment, and the forms
+; an expression takes. Not an example of style.
+use "uruk"
+"Item" { "owner" "int" "name" "str" "count" "int" "price" "float" "ok" "bool" } model
+
+"/t/:id" view page
+"/e/:id" markup page
+"/b" boompage page
+"/d" diepage page
+"/dapi" dieapi api
+ret serve
+
+view: id!
+  id "Item.name" read name! show
+  id "Item.count" read n! show
+  id "Item.price" read price! show
+  id "Item.ok" read ok! show
+  saveItem action
+  "
+    <h1>{name}</h1>
+    <p>{n} {format_int(n)} {to_json(n)} {uppercase(name)} {length(name)} {format_float(price)}</p>
+    <p>{ok ? 'yes' : 'no'} {gt(n, 3) ? 'many' : 'few'} {eq(n, 3)} {add(n, 1)}</p>
+    <a href='/t/{n}?q={name}'>link</a>
+    <input value={name} disabled>
+    <p>{{literal}} and }} braces</p>
+    <textarea name='n'>{name}</textarea>
+    <select><option>{name}</option></select>
+    <script>if (a < b) { x = 1; }</script>
+    <!-- {comment} -->
+    <title>{name}</title>
+    <form onSubmit={saveItem}>
+      <input type='hidden' name='name' value='Ann'>
+      <input type='number' name='n' value='3'>
+      <input type='number' name='price' value='2.5'>
+      <input type='checkbox' name='ok'>
+      <button>Put</button><button onClick='{saveItem(name, n, price, ok)}'>Put explicitly</button></form>
+  "
+  ret html
+
+saveItem: id! name! n! price! ok!
+  id "Item.name" name write
+  id "Item.count" n write
+  id "Item.price" price write
+  id "Item.ok" ok write
+  ret
+
+markup: id!
+  id "Item.name" read name! show
+  "<p>{name}</p><textarea name='x'>{name}</textarea><a href='?q={name}'>go</a>"
+  ret html
+
+boompage:
+  boom action
+  "<form onSubmit={boom}><button>Boom</button></form>"
+  ret html
+
+boom:
+  3 0 div consume
+  ret
+
+; a handler that dies in a runtime op (not through a refusal)
+diepage:
+  3 0 div consume
+  "<p>unreachable</p>"
+  ret html
+
+dieapi:
+  1 0 rem consume
+  ret

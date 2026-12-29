@@ -2,8 +2,11 @@
 //
 // Every corpus program must produce the same rc/stdout/stderr under the
 // native `nk` binary as under the web nk.js (wasm compile + Program.run).
-// neg_*.n must be rejected at compile time; compileOnly programs must
-// compile but are never run (they loop forever).
+// neg_*.n must be rejected at compile time — by a diagnostic, on both
+// targets: the native compiler exits 1 (an internal panic is exit 101) and
+// the JS target rejects with the same text, so a compiler crash cannot pass
+// for a rejection. compileOnly programs must compile but are never run
+// (they loop forever).
 //
 // Corpus:
 //   web/tests/*.n        JS-target micro-gates (bare names in this dir)
@@ -141,6 +144,7 @@ const SPECS = [
   }],
   ["comp/tests/t37_entryorder.n", { fsPreload: { "tests/log.txt": repo("tests/log.txt") } }],
   ["comp/tests/t38_shell.n", {}],
+  ["comp/tests/t39_framekey.n", {}],
   // examples: repo example programs
   ["examples/hello.n", {}],
   ["examples/fib.n", {}],
@@ -265,9 +269,26 @@ async function main() {
       } catch (e) {
         err = e.message;
       }
+      // the native compiler is the oracle for the rejection itself: a user
+      // diagnostic exits 1; an internal panic exits 101 and is not a gate
+      const nat = oracle(f, spec);
+      if (nat.rc !== 1) {
+        failed++;
+        console.log("FAIL " + f + ": the native compiler must reject this with a diagnostic (exit 1); rc=" + nat.rc + " " + (nat.stderr || nat.stdout).trim().split("\n")[0]);
+        continue;
+      }
       if (!err) {
         failed++;
         console.log("FAIL " + f + ": expected a compile rejection, got a result");
+        continue;
+      }
+      // a compile diagnostic is printed bare natively; the JS glue prefixes
+      // its errors with "nk: "
+      const want = nat.stderr.trim();
+      const got = err.trim().replace(/^nk: /, "");
+      if (got !== want) {
+        failed++;
+        console.log("FAIL " + f + ": rejected for different reasons\n  native: " + want.split("\n")[0] + "\n  js:     " + got.split("\n")[0]);
         continue;
       }
       console.log("OK   " + f + "  (rejected: " + err + ")");

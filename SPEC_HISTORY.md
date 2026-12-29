@@ -6,6 +6,246 @@ numbers are the current `OP_NAMES` indices in `comp/src/lex.rs`. Retired
 operations are listed with their fate. Behavior-only changes (same opcode,
 new semantics or performance) are listed under the commit that made them.
 
+## 2026-12-28 — Uruk durable jobs, build plan, and exact transport
+
+- **Uruk jobs**: the extension now declares `on`, `job`, `input`, `every`,
+  `status`, `result`, `events`, `cancel`, and `worker`, backed by a SQLite
+  ledger with per-task Weave dependencies, fanout collection, worker leases,
+  retries, schedules, cancellation, name recovery, and SSE replay. Tickets
+  support both postfix operations and receiver-method syntax through the
+  runtime's extension-send fallback. Fanout currently uses one lease for the
+  whole collection.
+- **Uruk build plan**: the compiler records Uruk route/model/action/template
+  information and emits `uf_uruk_ltab` for application-label calls from
+  templates. The native label lookup now consumes that table.
+- **Exact browser integers**: Uruk JSON uses `{"$i64":"decimal"}` outside
+  JavaScript's safe range, with recursive native decoding and browser
+  `BigInt` revival/re-encoding. Core JSON behavior is unchanged.
+- **Browser runtime**: form validation, whole-form pending suppression,
+  ready-state tracking, keyed patch/listener reconciliation, and SSE
+  consumption with cursor reconnect and terminal refresh-and-patch are
+  implemented, with host/template/jobs/weave/browser regression gates.
+- **Durable model storage and contracts**: `URUK_DB` now persists model rows
+  alongside jobs and reloads them at startup. Action commits cover model
+  changes and staged jobs in one SQLite transaction with rollback backups.
+  Contract version 1 and emitted action parameter types add runtime tag and
+  version validation while preserving legacy request behavior.
+- **Uruk boundary contracts**: the compiler now derives label parameter and
+  result schemas, including required types across saved-Weave edges and
+  bounded registered-worker counts. Action requests bind fields by name and
+  validate known types even without a contract version. Multi-field durable
+  rows commit every field, and staged jobs share the action transaction even
+  when model rows are process-memory only.
+- **Uruk CLI and client modules**: `nk uruk dev/build/explain/test` are
+  implemented, with cached native builds, disposable-ledger smoke tests, and
+  callable `.client.js` exports for reachable pure helpers.
+- **Uruk template contracts**: statically visible template-content violations,
+  including unknown actions/values, malformed expressions, form-control
+  mismatches, and argument-count errors, are now compile-time diagnostics.
+  Invalid fixtures moved to `template_invalid.sh`; valid rendering and
+  runtime-failure coverage remains in `template.sh`.
+- **Strict Weave contracts**: saved and scheduled Weave DAG metadata is
+  preserved through merging, and strict producer returns taint receiving
+  task inputs (including fanout elements). Coercing uses are rejected with
+  producer/consumer task names; explicit `loose` remains the escape hatch.
+- **Weave object layout and GC**: the built-in `Weave.tasks` field now uses
+  the full-`Cell` offset 0 required by `parse_struct`, and the GC object
+  marker strides by `sizeof(Cell)` rather than 8 bytes. This fixes saved
+  Weave field access and out-of-bounds marking; the C/JS emit snapshots were
+  intentionally regenerated for the runtime change, while IR snapshots stayed
+  unchanged.
+
+## 2026-12-20 — v16.3: extensions
+
+Ops declared outside the compiler (SPEC "Extensions"). An extension is one
+file, `<name>.nkext`: it declares each op — stack effect, capability,
+coercion, JS support, usage — and carries the implementations as C and JS
+fragments that the compiler inlines after and into the runtimes. `use
+"name"` loads it on a search path of its own (`extensions/` walking up from
+the input, `./extensions`, `~/.nk/extensions`, `$NKEXTPATH`), next to the
+`.ufm` binding manifests.
+
+- **Spelling**: a `use`d extension's ops are words of that file. Bare
+  names are first-come-first-served among the file's extensions, in `use`
+  order; every op is also `ext.name`, which always reaches its declarer. A
+  core word cannot be declared; a variable, parameter, destructuring bind
+  or label cannot take an extension op's word. Both encodings write the
+  ASCII word — the dense lexer used to reject a `.` after an ASCII word.
+- **Gates**: an op's `cap` is checked at compile time like a core op's, and
+  the compiler emits the runtime-ceiling check at each call site (a
+  fragment is not part of the runtime and cannot be relied on to gate
+  itself).
+- **One registry**: `ops::by_helper` serves extension rows from a
+  per-process overlay, so the arity and strictness passes and both backends
+  need no extension-specific paths; the emitters inline the fragments, so
+  emitted C and JS stay self-contained and the cache keys on the manifest.
+- `nk ext` / `nk ext <name>`.
+- The wasm compiler build loads no extensions (it has no disk).
+- **Running Nmerkar code from a fragment** (SPEC "Extensions"): the
+  runtime's re-entrant call (`uf_call_fn`), its contained form
+  (`uf_try_once`) and the spawn thread pattern are now the documented
+  fragment API, with the `callback=`/`callback-op` manifest flags, which the
+  arity and strictness passes read from the registry like a core op's. A
+  contained `die` keeps its message per thread (`uf_die_last()`); the
+  runtime gained that one buffer, so every emitted C changed.
+- Gates: `comp/tests/exts/{fixture,fixture2}` through eleven conformance
+  rows (native = JS, both `use` orders, the namespaced path, a callback on
+  both targets); the QC checks both capability gates, the contained call,
+  the cross-thread call and the declared-callback arity check; `ext.rs`
+  unit tests (manifest, search path, first-come names, the JS runtime
+  anchors).
+- **Label placement with anonymous functions** (SPEC "Names, labels, and
+  variables"): the hoist scan bailed out when an anonymous function
+  followed a label body in the main flow and left the token queue
+  untouched — so a labels-first file began executing inside its first
+  label, whose `ret` absorbed the main flow's first tokens: the program
+  silently did nothing (or crashed). The scan now steps over an anonymous
+  function as one unit of main code. `t32_selfmethod.n` had the shape and
+  passed only through its `entry` marker. Gate: a `parse.rs` unit test.
+- **Uruk, the host core** (SPEC "Uruk"): the first extension,
+  `extensions/uruk` — eleven ops (`model page api public me action show
+  read write html serve`), an HTTP/1.1 host, sessions, a model store with
+  revisions and the owner rule, server-rendered templates, POST actions
+  and the browser runtime. No core opcode changed. Gates:
+  `extensions/uruk/tests/host.sh`, `tests/template.sh` (each also under
+  the address sanitizer with the leak detector on and a collection at
+  nearly every request) and `tests/browser.sh`, which drives the editor in
+  a headless Chrome through the DevTools protocol with no packages.
+- **Cache key** (SPEC "Extensions"): the compiled-program cache keys on the
+  fragments and assets a manifest loads from files, not only on the
+  manifest's own text — an edited fragment used to reuse the stale binary.
+- **Running host code contained** (SPEC "Extensions"):
+  `uf_try_host(ctx, fn, arg)` runs a fragment's own function contained, so
+  a host's runtime work between handlers — parsing a request body — cannot
+  end the process. A contained call now also unwinds the protect stack an
+  op left open when it died between `UF_PROTECT` and its `UF_UNPROTECT`
+  (`uf_tr_depth()`); before, the next collection read a frame that was
+  gone. The runtime changed, so all 105 emitted-C digests were
+  re-recorded: each new output equals its recorded digest once the
+  containment block is put back (JS and IR digests unchanged). Gate: the
+  fixture's `hostdie`, both paths, in the QC.
+- `comp/tests/pkg_gate.sh`: the compiler path is made absolute — the tool
+  phase runs from a throwaway directory, where CI's relative path did not
+  resolve.
+
+## 2026-12-20 — v16.2.1: conformance fixes (no opcode changes)
+
+Found by the new per-op conformance gate (`comp/tests/conformance.tsv`);
+each is a behavior fix on both targets unless noted.
+
+- **Label-placement independence** (SPEC "Names, labels, and variables"):
+  the hoist scan now ends a label body at a depth-0 `if_else`, `break`, or
+  `continue` that is followed by another label. A labels-first program whose
+  first body ended in `if_else` (allowed: such bodies need no `ret`) made
+  the scan run into the next label and give up, so the program kept the old
+  layout and execution began inside that first label
+  (`label '…': missing parameter`). Mid-body transfers (`… break if`,
+  statements after an `if_else`) are unaffected.
+- **`if` / `if_else` on the JavaScript target**: outside tail position the
+  branch's return value is now discarded, as the C target does and the
+  stack effect says (`cond body →`). It used to stay on the stack, so
+  `3 4 lt yes no if_else print` printed the branch's value under JS and
+  died with a stack underflow natively.
+- **`top_n`** (slot 208): a non-dict argument dies `TOPN: not a dict` on
+  the native target (it segfaulted); the message matches the JS target.
+- **`split`** (slot 94): no longer destructive. It used to NUL-terminate each
+  field in the caller's string (the pieces are zero-copy views), so the
+  source read back truncated; the JavaScript target never did, and a view
+  into `mmap`'d file data was not writable. The pieces are still zero-copy
+  views, into a private copy of the bytes; the cost is one copy per split.
+- **`eq` on strings** (slot 90): no code change — it has compared by content
+  since the content-coercion work, but the agent skill template still
+  called it unreliable; the template and SPEC "Equality" now say strings
+  compare by content.
+- **Array/tensor allocator** (`uf_gc_arr_block_t`): the block pointer was
+  read uninitialized whenever the `mmap` path did not apply — every
+  allocation under 2 MiB. A stale non-null stack slot skipped `malloc` and
+  the header was written into whatever that pointer used to name. Generated
+  programs compile with `-w`, which hid the compiler's warning; the runtime
+  is now built as a real translation unit under `-Wall -Wextra -Werror` by
+  `comp/tests/runtime_check.sh`, which also runs `comp/runtime/c/selftest.c`
+  (39 unit checks on the runtime's own helpers). `die` is `_Noreturn`, and
+  the unreferenced `uf_local_counts` static is gone.
+- **String hash** (no change): `uf_fnv`, `parse::fnv64`, and the JS runtime
+  use FNV-1a's step with offset basis `1469598103934665603`, not the
+  standard `14695981039346656037`. Kept — it decides dict slot order and the
+  method-table hashes — and now stated in the code and pinned by the
+  self-test instead of being described as standard FNV-1a.
+- **Numeric context, `fn` operand**: a fn cell now coerces to `NaN` on both
+  targets (new row in SPEC "Numeric context"). The native runtime returned
+  the code address and the JS runtime `0`, so a missing call quote
+  (`1 sq add`) printed a plausible-looking number natively.
+
+Found while consolidating the compiler's per-label tables (not by the
+conformance gate):
+
+- **Frame sizes** (SPEC "Names, labels, and variables", "Tail-position if"):
+  the scope pass folds a shared read-modify-write (`cnt++`, `x n add x!`)
+  into one atomic op and drops the `Nop`s that leaves, which shifts every
+  later label. Frame sizes stayed keyed by the pre-shift pcs, so a call body
+  after the first dropped `Nop` looked its frame up under a pc that was no
+  longer a label and got 0. Its calls then placed the callee's frame past 0
+  caller slots, so the callee's local aliased the caller's (a helper printed
+  the callee's `7` instead of its own `6`), and a spawned body was given a
+  zero-sized frame for the slots it owns. A body's id is its entry label's
+  pc and now shifts with the label, on both targets. `t17_strict` and three
+  benchmarks compiled with a wrong frame table; their output did not depend
+  on it. Gate: `comp/tests/t39_framekey.n`.
+- **Weave task inputs** (SPEC "Static DAG"): a node input may name a node
+  task anywhere in its block, but the input indices were resolved while
+  later tasks were still unnumbered, so a task inputting one defined later
+  stored the unset sentinel — and the cycle check indexed with it. Every
+  cycle (each contains such a reference) crashed the compiler with an
+  internal panic instead of the reported `WEAVE: cycle in task DAG`, and a
+  valid DAG written dependency-last crashed too. The indices are now
+  numbered for the whole block before any input is resolved. Gate: case 3
+  of `comp/tests/t09_weave.n`; `web/tests/neg_cycle.n` is rejected with the
+  diagnostic (exit 1, not 101).
+- **Parameter-guard die text**: a label can carry several names (`pub`
+  labels also answer to their bare name; alias twins share a pc), and the
+  missing-parameter message baked into the emitted code took whichever name
+  a hash-map yielded first — `--emit-c` of one such program differed
+  between runs of the same compiler. It now names the first in
+  `(pc, name)` order, as every emitted label table does. Gate: case 8 of
+  `comp/tests/t27_callable.n`, which puts a two-name label in the
+  determinism oracle's corpus.
+- **Pcs stored in the program** (weave task entries, init entry points):
+  the Nop drop that mis-keyed frame sizes (above) shifted two more
+  pc-valued records that nothing re-based — a weave task's entry, fixed
+  when the weave is lowered, and the init units' entry points. A weave
+  after the fold entered its tasks at the wrong instruction: the
+  JavaScript target started each task segment mid-body and the program
+  died (exit 1, no output), while natively only the GPU fusion was lost.
+  An init thread after one skipped its first instructions, with exit 0.
+  Both now shift with the instructions. Gates: the weave case in
+  `comp/tests/t39_framekey.n`, which the parity suite runs on both
+  targets; `examples/dirtest` opens with the fold.
+- **Shared-variable declaration site** (SPEC "Shared variables"): the SPEC
+  says each TU's own top-level prefix declares shared vars — "an `init` TU
+  publishes cross-thread state this way" — but since v16 only the first
+  unit's prefix was scanned (the per-unit scan fed the dynamic-call
+  rewrite's name list instead). An init unit's top-level assignment stayed
+  a body-local, and the thread publishing it failed with a name collision:
+  the README's directory-mode example (`examples/dirtest`) did not
+  compile. Each unit's prefix declares shared vars again. Gate:
+  `qc/unix.py` runs `examples/dirtest` and checks its output.
+- **GPU task kernels**: a fused weave task's kernel was named from the task
+  *name*, so two weaves reusing a name (`a` in each — legal, tasks are
+  told apart by their entry) defined one `uf_spv_task_…` array twice, and
+  the generated C did not compile under the default device (exit 1;
+  `--device cpu` was fine). Kernels are named per task entry now. Exposed
+  by case 3 of `comp/tests/t09_weave.n`, which the parity suite's native
+  oracle compiles on the default device.
+
+Also in this revision (tooling, no semantics): deterministic emitted C/JS,
+`nk --dump-ir`, the emitted-output and IR snapshot oracles, the op registry,
+the per-op conformance gate, the runtime source-file check, and a front end
+whose passes return their diagnostics — each is a
+`run(&mut Program, &Ctx) -> Result<(), Diagnostic>` in one table that
+`front::compile_traced` walks, so tests match on the `Diagnostic` and the
+wasm build returns a pass's error instead of aborting (lex and parse errors
+still panic there).
+
 ## 2026-10-18 — v16.2: walk, shell argv form, label-placement independence, -e/--allow, GC fixes
 
 - **`walk`** (slot 1, revived from `dup`; glyph 🐾):

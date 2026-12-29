@@ -1,4 +1,9 @@
 ; main.n — directory mode test entry point
+; A shared increment at top level is folded into one atomic op and drops the
+; three Nops it leaves, shifting every later pc — the init thread's entry
+; point included (it used to start three instructions into its own body).
+0 ticks!
+ticks++
 import c"usleep"(int)->int
 
 ; use a shared helper from util.n

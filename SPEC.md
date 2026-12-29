@@ -16,42 +16,44 @@ garbage-collected (scripts never `free` managed objects).
 
 ## Revision status
 
-Current revision: **v15.2**. Adds **@Type methods with type dispatch**
-(SPEC "Methods"): data-owned processes — `@Type label:` declares a method
-in the type's namespace (dispatch-only, one implementation per (type, name),
-any TU can extend any type including built-in tags), `'recv.method`
-dispatches on the receiver's type (the dotted form is the one call form). Also adds
-packages: schemed `use` sources (`gh:` / `https:` / `path:`) with `:`
-namespacing under use aliases, per-use-site capability grants (zero by
-default, compile-gated) plus the `NK_CAP_CEILING` runtime ceiling,
-`.nk/lock` + approvals with Ed25519 publisher signing, tool bins compiled
-at install with `nk run` policy ceilings, and the `nk install` command
-family — see "Packages" and "Methods" (backward compatible: bare
-`use "name"` local mods are unchanged; grant clauses and `@Type` are new
-syntax). Not backward compatible
-with v15 (stores pass
-through everywhere — a shared store no longer consumes its value, removing
-the local/shared stack-effect asymmetry; destructuring is explicit `#` — a
-bind run after a multi-return op is now a plain store of the whole value).
-v15.1 also uniformizes **vector-op operand coercion** (a collection operand
-normalizes to a typed array at the op boundary — see "Collection coercion")
-and **retires the eight arithmetic alias opcodes** `scalar_add`/`scalar_sub`/
-`scalar_mul`/`scalar_div` and `array_add`/`array_sub`/`array_mul`/
-`array_div` (slots 128–135), which were parser aliases of the core
-`add`/`sub`/`mul`/`div`.
-The v16 migration campaign (in progress) makes **78 built-in ops automatic
-methods** (SPEC "Built-in methods") and turns **code into a value**: `'name`
-is the call form (retiring the `_call` spelling), a bare label name is an
-implicit **fn** reference (tag 22, retiring `_addr`), every callback-taking
-op accepts a fn cell from the stack, **anonymous functions** — `:` body
-`ret` defines one inline, `':` body `ret` applies it to a list argument
-vector via the revived `apply` op (slot 41) — `
-and the `'`-only call surface: `'x` on a variable holding a fn cell is a
+Current revision: **v16.2**. The recent revisions, oldest first:
+
+**v15.2** adds **@Type methods with type dispatch** (SPEC "Methods"):
+data-owned processes — `@Type label:` declares a method in the type's
+namespace (dispatch-only, one implementation per (type, name), any TU can
+extend any type including built-in tags), `'recv.method` dispatches on the
+receiver's type (the dotted form is the one call form). Also adds packages:
+schemed `use` sources (`gh:` / `https:` / `path:`) with `:` namespacing
+under use aliases, per-use-site capability grants (zero by default,
+compile-gated) plus the `NK_CAP_CEILING` runtime ceiling, `.nk/lock` +
+approvals with Ed25519 publisher signing, tool bins compiled at install with
+`nk run` policy ceilings, and the `nk install` command family — see
+"Packages" and "Methods" (backward compatible: bare `use "name"` local mods
+are unchanged; grant clauses and `@Type` are new syntax). Not backward
+compatible with v15 (stores pass through everywhere — a shared store no
+longer consumes its value, removing the local/shared stack-effect
+asymmetry; destructuring is explicit `#` — a bind run after a multi-return
+op is now a plain store of the whole value). v15.1 also uniformizes
+**vector-op operand coercion** (a collection operand normalizes to a typed
+array at the op boundary — see "Collection coercion") and **retires the
+eight arithmetic alias opcodes** `scalar_add`/`scalar_sub`/`scalar_mul`/
+`scalar_div` and `array_add`/`array_sub`/`array_mul`/`array_div` (slots
+128–135), which were parser aliases of the core `add`/`sub`/`mul`/`div`.
+
+**v16** (the migration campaign, in progress) makes **78 built-in ops
+automatic methods** (SPEC "Built-in methods") and turns **code into a
+value**: `'name` is the call form (retiring the `_call` spelling), a bare
+label name is an implicit **fn** reference (tag 22, retiring `_addr`), every
+callback-taking op accepts a fn cell from the stack, and **anonymous
+functions** — `:` body `ret` defines one inline, `':` body `ret` applies it
+to a list argument vector via the revived `apply` op (slot 41). The result
+is the `'`-only call surface: `'x` on a variable holding a fn cell is a
 dynamic call (the cell's declared arity takes the stack below), and
 `'recv.method` is self-applying — the `send` and `call` ops are retired
 (slot 128 and 25; bare tokens are lex errors with remedies). One operator
-executes any function. See "Label parameters" and "Anonymous functions". Not backward compatible with v15.2 source using
-`_call`/`_addr` or quoted callback references.
+executes any function. See "Label parameters" and "Anonymous functions".
+Not backward compatible with v15.2 source using `_call`/`_addr` or quoted
+callback references.
 **v16.2** adds the **inline-tools quartet** (all backward compatible):
 `walk` (slot 1, revived from `dup`, glyph 🐾) — `root pattern → list` of
 sorted full paths of regular files whose basename matches an fnmatch pattern
@@ -726,7 +728,7 @@ were the last text-only holdouts, glyphed in v16.2.)
 | 34 | 😆 | `getv` | → value | bare `name` — local / shared read (snapshot for shared); v15 removed the `@` suffix spelling |
 | 35 | 🚇 | `_str` | → h | bare `"…"` preferred |
 | 36 | 🤕 | `concat` | a b → h | tag-dispatched: str/arr/list concat |
-| 37 | 🌇 | `format` | args… fmt → h | |
+| 37 | 🌇 | `format` | args… fmt → h | pops 1 + the fmt string's directive count (`%%` none, `*` one more); more than 16 directives dies before any pop |
 | 38 | 😇 | `buffer` | size → ptr | raw (untracked) buffer |
 | 40 | 🚉 | `copy_memory` | dst src n → | |
 | 41 | 🤖 | `apply` | list fn → r | spread the list as args and call the fn cell (the `':` form) |
@@ -940,7 +942,7 @@ capture groups (max 9, group 0 = whole match). Malformed pattern = runtime die.
 | 91 | 🌓 | `regex_replace` | str pat repl → str' | replace ALL; `\1`..`\9` backrefs |
 | 92 | 😒 | `regex_split` | str pat → list | pieces between matches; empty matches skipped |
 | 93 | 🚗 | `glob_match` | str pat → 0/1 | fnmatch-style |
-| 94 | 🤡 | `split` | str sep → list | literal separator; empty sep: dies |
+| 94 | 🤡 | `split` | str sep → list | literal separator; empty sep: dies; the source string is left intact |
 | 95 | 🌔 | `join` | list sep → str | |
 | 96 | 😓 | `slice` | seq a b → seq' | tag-dispatched (str/arr/list); Python slice semantics |
 | 97 | 🚘 | `find` | str sub → idx | first occurrence, −1 on miss |
@@ -1127,6 +1129,12 @@ USEing TU. Ships: `m.ufm`, `c.ufm`, `pthread.ufm`, `curl.ufm`, `sdl2.ufm`,
 
 ### FFI details
 
+- A bare name may also name an **extension** (`<name>.nkext`, SPEC
+"Extensions"): `use` loads the extension when one exists, the manifest when
+one exists, and both when both do.
+
+### FFI details
+
 - `import c"fn"(types)->ret` — declares an unprototyped C function; args cast
   at call site. Generated C aliases the symbol (`__asm__`), so libc names
   already prototyped by the prelude are safe to import. Varargs: declare fixed
@@ -1141,6 +1149,130 @@ USEing TU. Ships: `m.ufm`, `c.ufm`, `pthread.ufm`, `curl.ufm`, `sdl2.ufm`,
 - `extern "symbol"` — yields the address of a global C symbol for use with
   `load`/`store`. Runtime exposes `nk_argc` and `nk_argv` this way (though
   `argv` op 163 is preferred).
+
+## Extensions
+
+An **extension** adds ops to the language without changing the compiler: one
+file, `<name>.nkext`, declares each op and carries its implementations.
+`use "name"` loads it under the same gate as any `use` (`ffi.use`, plus the
+per-module allow/deny lists). The search path, in order: `extensions/`
+walking up from the input file's directory, then `./extensions`, then
+`~/.nk/extensions`, then each `$NKEXTPATH` directory — as
+`<dir>/<name>.nkext` or `<dir>/<name>/<name>.nkext`. The compiler build that
+runs in the browser loads none (it has no disk); `nk --emit-js` does.
+
+A manifest is line-based, with `;` comments outside the fragments:
+
+```
+link <lib>                     ; repeatable: -l<lib> on the link line
+op <name> <pops> <pushes> [flags] [usage "<text>"]
+c{ <C fragment> }              ; or: c <file>   (path relative to the manifest)
+js{ <JS fragment> }            ; or: js <file>
+asset <name> <file>            ; embedded as the C string uf_ext_asset_<name>[]
+```
+
+An asset ships a data file — a browser script, a template — inside the
+program: the compiler embeds its bytes as a C string literal at the top of
+the extension's C fragment.
+
+- `<pops>`/`<pushes>`: the fixed stack effect, or `?` for a number that is
+  not fixed (the arity checker then treats the depth after the op as
+  unknown).
+- Flags: `cap=<capability>` (one of the eight, or `fs.mmap` for both file
+  capabilities); `coercing` (the op converts its operands implicitly, so the
+  strictness pass rejects a strict operand); `js=no` (no JS implementation
+  even when the fragment defines one); `callback=<pops>:<slot>:<pushes>…`
+  (the op invokes a quoted label: `pops` is its total operand count and each
+  `<slot>:<pushes>` names an operand slot, 0 the topmost, and the values the
+  label receives there — the arity checker then holds the label's declared
+  parameters to what the op provides, as it does for `filter`, naming the op
+  given by `callback-name=<word>`); `callback-op` (it invokes a quoted label
+  with operand-derived values, which the strictness pass tracks);
+  `push-source-name` (the op takes the name of the variable the preceding
+  instruction stored or loaded as a string operand, pushed right before the
+  op — the store passes its value through, so `text! show` and the load
+  `body show` both hand the op the value and its name; anything else before
+  the op is a compile error, since an anonymous expression has no name).
+  `usage` takes the rest of the line in double quotes; `nk ext <name>`
+  prints it.
+- The C fragment is compiled into the program right after the runtime, in
+  the same translation unit: it defines `static void op_<ext>_<name>(Ctx*cx)`
+  for each op and may use every runtime internal — cells, the stack, the
+  collector, threads. The JS fragment is inlined inside the emitted
+  runtime's closure and defines `function op_<ext>_<name>(rt)` (it may be
+  `async`), with the same reach into that runtime. An op with a JS
+  implementation runs on both targets; one without is a codegen error on the
+  JavaScript target (`op_<ext>_<name>: not supported by the JavaScript
+  target`).
+- A fragment runs to the brace that closes its `c{`/`js{` opener, however
+  many functions it contains.
+- Nothing is an object file and nothing is loaded at run time: the emitted C
+  and JS stay self-contained and deterministic, and the compiled-program
+  cache keys on the manifest text together with the contents of every
+  fragment and asset the manifest loads from files (`c <file>`, `js <file>`,
+  `asset`).
+
+**Spelling.** A `use`d extension's ops are words of that file. The bare
+`<name>` is first-come-first-served among the file's extensions, in `use`
+order; every op is also spelled `<ext>.<name>`, and that path always reaches
+the extension that declares it, whatever the bare winner. A core op's word
+cannot be declared (the manifest is rejected). One name, one meaning: a
+variable, parameter, destructuring bind or label that takes an extension
+op's word in that file is a compile error. Both encodings write the same
+ASCII word.
+
+**Capabilities.** An extension op's `cap` is gated exactly like a core op's:
+at compile time (the `sandbox:` diagnostic) and at run time through the
+ceiling — the compiler emits the `uf_rt_cap` check at each call site, since
+a fragment is not part of the runtime and cannot be relied on to gate
+itself. An extension op without `cap` is always allowed.
+
+**Trust.** A C fragment is native code compiled into the program: the
+runtime mask cannot constrain what it does. Loading an extension is the
+same trust as `use "curl"`. The sandbox bounds untrusted programs, not
+untrusted extensions — a program reaches an extension's ops only through a
+`use` it was granted.
+
+**Running Nmerkar code from a fragment.** A label reference on the stack is
+a fn cell (`T_FN`): `uf_fn(cell)` is its `{ addr, ar, nm }` record, and
+`nk_spawn_frame(addr)` gives the label's frame size from the emitted table.
+Push the arguments, then `uf_call_fn(ctx, cell, frame, -1, nargs)`: it
+re-enters the interpreter for the call and returns when the label's `ret`
+pops the frame it pushed, leaving the return value on the stack; it dies
+when the label declares more parameters than the call provides.
+`uf_try_once(ctx, cell, &out)` is the contained form for no arguments;
+`uf_try_call(ctx, cell, frame, nargs, &out)` is the form a host uses for a
+handler — arguments already pushed, the label's own frame — returning 1
+and the result, or 0 after a `die`, whose text is then `uf_die_last()` on
+that thread, with the stacks and frame restored. A fresh context is
+`ctx_new(dcap, ccap)` (the spawn ops use `1<<16, 1<<12`), freed with
+`ctx_free`. A thread that runs code counts as a collector worker:
+`uf_gc_worker_enter()` before `pthread_create`, `uf_gc_worker_leave()`
+before the worker returns. Channels are `Ring*` (`uf_ring_new(cap)`,
+`ring_enq`, `ring_deq1`, `ring_close`). Handles are collector-managed:
+keep them on a context stack, or under `UF_PROTECT(&ptr)` …
+`UF_UNPROTECT()`. The JS runtime's forms are `preludeCall(rt, fn, nargs)`
+and `tryOnce(rt, body, sp0)`, both awaited. The fixture extension
+(`comp/tests/exts/fixture`) exercises each of these.
+
+A contained call owns the protect stack it opens: an op that dies between
+its `UF_PROTECT` and its `UF_UNPROTECT` leaves no slot behind — the next
+collection would read a frame that is gone. `uf_tr_depth()` is the thread's
+current depth; both contained forms unwind to the depth they began with.
+
+**Running host code contained.** `uf_try_host(ctx, fn, arg)` runs a function
+of the fragment's own — `fn(arg)` may call runtime ops and may `die` — and
+returns 1 when it returned or 0 after a `die`, whose text is then
+`uf_die_last()`. `ctx` is the thread's context when the function works on
+one, else `0`; either way the stacks and the protect stack are as the call
+found them, so a result leaves the function through `arg`, never the data
+stack. It is the form for a host's runtime work between handlers — parsing
+a request body, encoding a response — where a `die` outside any handler
+would otherwise end the process. The fixture's `hostdie` exercises both
+paths.
+
+`nk ext` lists the extensions on the search path; `nk ext <name>` shows
+one's ops, effects, capabilities and usage lines.
 
 ## Packages
 
@@ -1594,6 +1726,7 @@ tracked string never enters pointer arithmetic; read its bytes with `get`
 | list `[x]` | unwrap single element, then coerce |
 | list `[]` | `0` |
 | list `[x y …]` / dict / obj | `NaN` |
+| fn (a label reference, e.g. a missing call quote: `1 sq add`) | `NaN` |
 
 `NaN` propagates through arithmetic. Ops that must produce an integer truncate
 `NaN` at the point of use, which is a die.
@@ -1647,7 +1780,8 @@ a fresh `Ctx` and are unaffected.
 
 ### Equality
 
-- `eq` uses loose equality (`==`): `"3" eq 3` → `1`, `null eq 0` → `1`.
+- `eq` uses loose equality (`==`): `"3" eq 3` → `1`, `null eq 0` → `1`. Two strings
+  compare by content (two separately built `"ab"` cells are equal).
 - `structural_equal` uses strict equality (`===`): types and values must match.
 - `structural_not_equal` is strict inequality.
 - `lt`/`gt` coerce both sides to Number for comparison.
@@ -1725,10 +1859,14 @@ Semantics:
   callee's parameter bindings; a callee's return value is strict if any of
   its `ret` operands is strict. Elements of a strict collection are strict
   inside callback labels (`filter`, `array_map`, `file_fold_lines`, …).
-- **Fallbacks.** Opaque regions (syscalls, FFI, weave scheduling, statically
-  unknown stack shapes) poison the static taint: no error, no propagation —
-  the same conservative stance as the strict-arity check. Weave task inputs
-  are not tracked across `run`.
+  Static Weave DAG edges are also tracked for both `run` and `save`: a
+  strict producer return taints the receiving task's input parameters,
+  including fanout elements, and a coercing use names the producing and
+  consuming tasks in the diagnostic.
+- **Fallbacks.** Opaque regions (syscalls, FFI, statically unknown stack
+  shapes, or a graph whose metadata is unavailable) poison the static taint:
+  no error, no propagation — the same conservative stance as the
+  strict-arity check.
 
 ```
 5 strict x!                      ; x holds a strict 5
@@ -1866,10 +2004,17 @@ valid in source, and rejected by the text lexer.)
 
 ## Codegen notes
 
-Pipeline: tokens → parser (labels/macros/structs/imports/locals) → C with
-computed-goto threaded interpreter → `cc -O2 -w`.
+Pipeline: tokens → parser (labels/macros/structs/imports/locals, one TU) →
+`front::compile` (merge + whole-program passes, one definition) → C with
+computed-goto threaded interpreter → `cc -O3 -w` (`-O0 -g` under `--debug`).
+Emitted C and JS are deterministic — hash-map order never reaches the
+text — and `comp/tests/emit_snapshot.sh` holds the SHA-256 digests of both
+for the parity corpus. The C runtime's source is `comp/runtime/c/*.inc`
+(embedded in order; `prelude.c` there wraps it for tooling and must compile
+under `-Wall -Wextra -Werror` — `comp/tests/runtime_check.sh`).
 
-CLI modes: `nk prog.nd` (compile + run, cached binary in `$TMPDIR/nk-cache/`);
+CLI modes: `nk prog.nd` (compile + run; the binary is kept in the per-user
+compiled-program cache described below);
 `nk -c prog.nd -o bin` (compile only); `nk --emit-c prog.nd` (dump C); `--emit-text`/
 `--emit-dense` (encoding conversion); `--to-text`/`--to-dense` (convert). First
 positional arg is a file if it exists, otherwise inline source. Everything after
@@ -1909,14 +2054,325 @@ Codegen optimizations (`comp/src/gen.rs`):
 
 Linking: always `-lpthread -lm` plus `-l<name>` per USE.
 
+**The compiled-program cache.** The key is a 64-bit FNV-1a hash of every
+translation unit's source, the loaded manifests, the package pins and grants,
+the effective capability set, the device mode, the compiler binary's mtime
+and version, and the link line — so a rebuilt compiler or an edited source
+never reuses a stale binary, and debug/profile/coverage builds are separate
+entries. The cache is a per-user directory, never a shared temp dir:
+`NK_CACHE_DIR`, else `$XDG_CACHE_HOME/nk`, else `$HOME/.cache/nk`. It is
+created `0700`; a cached binary is executed only when it is a regular file
+owned by the current user with no group/other write bits (anything else is
+discarded and rebuilt); every new binary is published by an atomic rename
+as `0700`; and the total size is bounded by `NK_CACHE_BYTES` (default
+512 MiB) — the oldest-compiled binaries are removed first. `NK_CC` names the
+C compiler when `cc` is not the one wanted.
+
+**`--dump-ir[=after=<pass>]`** prints the compiled program's instruction
+image and exits without generating code: one line per instruction with its
+source line and file, then labels, variables, strings, and per-label
+metadata in sorted order. Without a value every whole-program pass is
+shown (`merge`, `sends`, `aliases`, `arity`, `strict`); `after=<pass>`
+shows one. It is the front end's regression oracle
+(`comp/tests/emit_snapshot.sh --ir`). Legacy `$TMPDIR/nk-cache`
+directories are no longer read.
+
+## Uruk
+
+**Uruk** is the first extension (`extensions/uruk`, loaded with
+`use "uruk"`): a native HTTP host in which a Nmerkar program is a web
+application. This section specifies the host as it stands. The proposal
+(`extensions/uruk/Nmerkar-Uruk.md`) goes further: the full per-invocation OS
+supervisor, per-item durable fanout leases, and some dynamic boundary cases
+remain implementation work.
+
+### The ops
+
+| Spelling | Effect | In source order |
+|---|---|---|
+| `model` | `2 0` | name schema → : register a persistent model |
+| `page` | `2 0` | route handler → : register a GET handler that returns HTML |
+| `api` | `2 0` | route handler → : register a GET handler whose shown values are its JSON |
+| `public` | `1 1` | handler → handler: the next `page`/`api` registration allows anonymous reads |
+| `me` | `0 1` | → `{id name}`: the signed-in principal, or null in an anonymous request |
+| `action` | `1 0` | handler → : expose the label to the browser as a POST action |
+| `show` | `1 0` | named value → : publish the binding in this handler; a ticket publishes its current result state |
+| `read` | `2 1` | record-id `"Model.field"` → value: an authorized model field or registered worker operation |
+| `worker` | `2 0` | name callable → : register a read-only worker operation before `ret serve` |
+| `write` | `3 0` | record-id `"Model.field"` value → : stage the change in the action's transaction |
+| `html` | `1 1` | markup → page: render the template with the shown values |
+| `serve` | `0 1` | → status: run the host and return its exit status at shutdown |
+| `on` | `2 1` | callable pool → target: bind a label to a named worker pool |
+| `job` | `2 1` | args target → ticket: submit a durable single-label run |
+| `input` | `0 1` | → value: the frozen argument of the currently running worker step |
+| `every` | `2 0` | target interval → : register recurring work |
+| `status` | `1 1` | ticket → str: the job's queued/running/done/failed/cancelled state |
+| `result` | `1 1` | ticket → value: wait for the job result (bounded by `URUK_JOB_WAIT_MS`) |
+| `events` | `1 1` | ticket → list: the job's durable event history |
+| `cancel` | `1 1` | ticket → str: request cancellation |
+
+Each is also `uruk.<name>`. All are native only. `model`, `page` and `api`
+belong to startup, before `ret serve`; in a handler they die.
+
+### Durable jobs and the build plan
+
+`on` accepts a callable label or a saved Weave value and a pool name; `job`
+submits it with frozen arguments. A list argument spreads over a label's
+parameters. Saved Weaves are persisted as one step per task: dependent steps
+wait for predecessor results, fanout executes all elements under one lease
+and collects a list, and a single terminal publishes its result. Multiple
+terminals produce a dictionary from `result`; showing the ticket itself
+requires an explicit projection. Tickets are maps containing the job id. The
+`status`, `result`, `events`, and `cancel` operations provide both the postfix
+surface and the `'ticket.status`-style receiver methods through the runtime's
+extension-send fallback. The synchronous in-pool `apply` spelling for an `on`
+target is also not implemented.
+
+The jobs ledger is SQLite (`link sqlite3`). `URUK_DB` selects its path (the
+default is `uruk.sqlite3`); it opens at `serve` when `URUK_DB` is set, or on
+the first job operation. Jobs, steps, events, and schedules survive restart.
+Workers use leases, bounded retries (`URUK_JOB_ATTEMPTS`), cancellation, and
+name-based label recovery. `URUK_POOLS` configures named pools. The host
+exposes `/_uruk/jobs/<id>`, `POST /_uruk/jobs/<id>/cancel`, and the SSE
+endpoint `/_uruk/stream` with `Last-Event-ID` and `cursor` replay. The
+browser consumes the stream, ignores stale job generations, and applies a
+refresh-and-patch on terminal events while preserving drafts. Showing a
+ticket publishes pending, result, or error state.
+
+When `URUK_DB` is set, model rows are also persisted in the same SQLite
+ledger and reloaded at startup; without it, the model store remains
+process-memory. Action commits use one SQLite transaction for changed model
+rows and staged jobs, including when only the jobs are durable, with
+model-table backups and rollback on persistence or submission failure. A row
+with several changed fields is written to the ledger after all fields have
+landed. Page data and action requests carry contract version 1. The compiler
+emits action parameter names, types, and model-write fields, plus label
+parameter/result schemas and optional integer bounds; known action types are
+validated for legacy and versioned requests alike. Standalone dynamic values
+remain subject to runtime validation.
+
+The compiler's `uruk` pass records a build plan for Uruk programs and emits
+`uf_uruk_ltab`, a name/arity/code-address table used by template calls into
+application labels. Structural route/model/action checks and statically
+visible template-content violations — unknown actions or values, malformed
+expressions, missing/ambiguous/extra form controls, and argument-count
+mismatches — are compile-time diagnostics. Dynamic registrations still require host validation. The `nk uruk
+dev/build/explain/test` commands are implemented; builds also emit a
+`.client.js` module containing only reachable pure helpers and a `.uruk.json`
+deployment manifest with the pure policy, routes, models, actions, and
+parameter types. The full per-invocation sandbox supervisor and complete
+contracts for every dynamic case remain implementation work.
+
+### Exact integers at the browser boundary
+
+JSON numbers outside JavaScript's safe-integer range are written as
+`{"$i64":"decimal"}` rather than as lossy JSON numbers. Uruk decodes that
+tag recursively into a Nmerkar integer, including action arguments. The
+browser revives it as `BigInt` and tags outgoing `BigInt` values only outside
+the safe-integer range. Small integers retain their ordinary JSON
+representation. Display of an integer in HTML remains exact decimal text.
+
+### Routes and the request
+
+A route pattern is `/`-separated segments of letters, digits, `_` and `-`,
+or `:name` to capture that path segment (at most 16 segments). `/_uruk/` is
+the host's own prefix. Two routes of the same shape — equal segment count,
+equal literals, a capture wherever the other has one — conflict, and the
+second registration dies at startup. A captured path segment is an integer
+when it is all digits, else a string. A route may capture no more segments
+than its handler declares parameters.
+
+Routes answer `GET` and `HEAD`; anything else is `405`. A route is
+authenticated unless registered after `public`. Each request runs on a
+fresh context inside a collector region, and the whole of it is contained:
+nothing a client sends can end the process — a `die` in a handler is that
+request's failure.
+
+A handler that dies has **failed** and answers 500; its message goes to the
+server log and not to the client. A handler that **refuses** a request —
+`read` and `write` do, for a bad id, a wrong type, another principal's row,
+a stale revision — answers that refusal's status with its message. Every
+error the host emits as JSON is `{"ok":false,"error":"<message>"}`.
+
+**Sign-in.** `POST /_uruk/login` with a form field or JSON member `user`
+starts a session (cookie `uruk_sid`: `HttpOnly; SameSite=Lax; Path=/`, seven
+days). With `Accept: application/json` it answers
+`{"ok":true,"user":…,"id":…}` (401 for an unknown user); otherwise it
+redirects to the `next` query parameter when that begins with `/`, else to
+`/`. The sign-in form an anonymous page request receives posts with `next`
+set to the page asked for. `POST /_uruk/logout` drops the session. `GET /_uruk/me` answers the
+principal as `{"id":…,"name":…}` or `null`. An anonymous request for an
+authenticated page receives the sign-in form with 401; for an endpoint,
+401 JSON. Users come from `URUK_USERS` (default `alice:1,bob:2`).
+
+### The store
+
+A model is a name and a schema, a dict `{ field type … }` of scalars:
+`int`, `str`, `float`, `bool`. A field named `owner` is an `int`, and with
+it each row belongs to the principal whose id it holds (**the owner rule**).
+Every record has an integer key `id` — a positive integer — and a
+`revision`. The store is this process's memory in this revision: a restart
+empties it.
+
+- `read` (record-id then `"Model.field"`) answers the field's value. A
+  record that does not exist yet reads as its type's own value — an empty
+  string is a value — and the first `write` creates it, at revision 1. A
+  name without a `.` names a worker operation; none are registered in this
+  revision, and such a read dies.
+- `write` (record-id, `"Model.field"`, value) checks the value against the
+  field's type (400) and the owner rule (403), and stages the change; it is
+  a change only inside an action (else 405). The staged writes of an action
+  apply together or not at all when the action succeeds, and each written
+  row's revision steps once.
+- **Revisions.** The host tracks, per session, the revision of each row the
+  principal was last shown. A request starts from that record and its reads
+  bring it up to date. A write runs against the revision the request *began*
+  with — what the author was shown, which an action's own later read cannot
+  move — or, for a row the session had not seen, against the request's own
+  read. At commit, under the model's locks, every row must still be at that
+  revision and still be the principal's: else nothing is applied and the
+  action answers 409 (`revision conflict`) or 403. A write to an existing
+  row the request never came to know is refused with 428.
+
+### Shown values, pages and endpoints
+
+`show` publishes a value under the name of the variable just stored or
+loaded (`text! show`, `body show`); a name is local to one handler
+invocation, and showing the same name again replaces its value. An `api`
+handler's response is its shown values as a JSON object, in show order.
+A `page` handler returns `html`'s page.
+
+**A template** is a string — a Nmerkar double-quoted one, so it cannot
+contain a double quote (escape it as `\"`; literals in it are written with
+single quotes); braces in it belong to the template and `{{` and `}}` are
+the braces themselves. `{expr}` is evaluated against the shown
+values. An expression is a shown value's name; a literal (`'text'`,
+`"text"`, `true`, `false`, `null`, a number); a call in call syntax of a
+runtime op — `format_int`, `format_float`, `to_json`, `uppercase`,
+`lowercase`, `trim`, `length`, `not`, `eq`, `lt`, `gt`, `add`, each with its
+Nmerkar meaning — or `c ? a : b`. Anything else is an error, as is a value
+that was not shown.
+
+Each destination encodes its value: text as `&`, `<`, `>`; an attribute
+value also `"` and `'`. In text an expression becomes
+`<span data-uruk-b="<n>">…</span>`; in an attribute it is the value, and the
+tag carries `data-uruk-ab="name=<n>"` for each bound attribute. A **text
+element** (`textarea`, `title`, `option`) holds escaped text, no span, and
+is marked `data-uruk-t="<n>"`. A **raw-text element** (`script`, `style`)
+and a comment are copied as they are — braces inside a script belong to
+JavaScript. `<n>` is the expression's index in the page's expression table.
+
+**Event bindings** are `onSubmit={updateText}` or `@click='clearText()'`.
+The attribute itself never reaches the page: the tag carries
+`data-uruk-ev="[["submit","updateText"],…]"` — a list of `[event,
+action-expression]` pairs — and the browser runtime generates the listener.
+The action — the name the expression starts with — must be one this page's
+handler has exposed. An event attribute with any other content is an error.
+As in any HTML, an unquoted attribute value ends at its first space: a
+binding with spaces in it (`onClick='{clear("a b")}'`) must be quoted, and
+unquoted it is an error.
+
+A template that cannot be rendered — an unknown name, a binding to an
+action the page does not expose, a malformed expression — fails the request
+once, at the end: the handler has failed (500), and the log reads
+`template: {<expr>}: <reason>`.
+
+The page is the rendered template with its **data block** before `</body>`
+(or wrapped in a minimal page when the template has no `<html>`):
+
+```
+<script id="uruk-data" type="application/json">{"v":1,"path":…,"csrf":…,
+"bindings":{"<name>":{"v":…} | {"pending":1} | {"error":…}, …},
+"actions":[…],"exprs":[…]}</script>
+<script src="/_uruk/client.js"></script>
+```
+
+A `<` in the block is written `\u003c`, so no shown value can close it. A
+page needs no executable inline script. The title of a wrapped page is
+`URUK_TITLE` (default `Uruk`).
+
+### Actions
+
+`action` exposes a label to the browser under its last name. The exposure
+belongs to the route whose handler declared it, and an action is invoked
+only from a page of that route.
+
+```
+POST /_uruk/action/<name>?__path=<the page's path>
+X-Uruk-CSRF: <the session's token from the data block>
+Content-Type: application/json   (or application/x-www-form-urlencoded)
+```
+
+In order: a session (401), the token (403), an `Origin` that is absent or
+this host (403), a known action (404), a route for `__path` (400) that
+exposes the action (403). The route's captures are the handler's first
+parameters — so a record id comes from the authorized route, never from the
+browser. The body carries the remaining arguments: `__args`, a list in the
+label's declared order (an explicit call); `__order`, a list of the form's
+field names, each also a member of the body; or else the body's members that
+do not start with `__`. Their number must be what the label declares beyond
+the captures (400). A body that cannot be read is 400. Then the label runs,
+contained; a success commits its writes and answers
+
+```
+{"ok":true,"changed":<rows>,"html":"<the page re-rendered>"}
+```
+
+or `"html":null,"reload":true` when the page cannot be rendered afterwards.
+A refusal or a conflict answers its status with the reason and commits
+nothing; the browser keeps the draft.
+
+### The browser runtime
+
+`/_uruk/client.js` is served from the extension's asset. It reads the data
+block, binds each `data-uruk-ev` (a button with a click action inside a
+form becomes `type=button`; a `submit` never navigates; a binding that is
+not a list of pairs is not bound and is reported on the console), and sends
+an action as the POST above. A form whose fields still hold the values of their last
+committed save is not submitted; while a save is pending its buttons are
+disabled and the draft stays editable. The answer is applied in place:
+spans by expression index and occurrence, bound attributes, and a text
+element only while it still holds its committed value — a draft is never
+replaced. Elements are never swapped, so listeners survive. A conflict
+(409) or a 428 sets the error state and marks the form `data-uruk-error`
+and `data-uruk-reload`; the draft is its author's to correct.
+
+For scripts, `window.uruk` is `{ data, path, b(name), $(name), action(name,
+args), run(el, action), onChange(fn), apply(doc), refresh() }`: `b` is a
+binding's latest value; `$` is the state record `{v, pending, error,
+reload}` of a binding or of an action, by name — one namespace, as in the
+source, where `$issues` is a binding and `$updateText` an action (a
+binding and an exposed action do not share a name); `action` returns a promise
+that resolves once the server has committed the change and the page shows
+it, `refresh` fetches the page as the server holds it and applies it.
+
+### Configuration and limits
+
+`URUK_ADDR` (default `127.0.0.1`; `*` binds every interface), `URUK_PORT`
+(default `8080`), `URUK_USERS`, `URUK_TITLE`. A request's head is at most
+64 KiB and its body 8 MiB, by `Content-Length` only (a chunked request is
+refused). A handler may show 256 bindings, know 64 records and stage 256
+writes; an action takes at most 64 browser arguments. There are at most
+1024 routes, 1024 actions and 64 models; a session tracks 64 rows. Every
+response carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. `SIGINT`/`SIGTERM` stop the host and
+`serve` returns 0.
+
+**The collector.** Each request runs inside a collector region, during
+which no collection starts. The host counts its regions itself: when the
+last one closes and the allocation threshold has been crossed, that thread
+collects, and the accept loop collects when idle. The store keeps no cell
+of the collector's — its values are the host's own memory, copied in on
+`write` and out on `read` — so nothing it holds can be swept.
+
 ## JavaScript target
 
 `nk --emit-js prog.n [-o out]` emits a self-contained ES5 JavaScript program
 instead of C (no cc step). Single input only — no MTU, no directory mode.
 `-o` appends `.js` when absent.
 
-**Emission layout**: the shared runtime prelude (`comp/src/js_prelude.rs`,
-exported as `RT`), the program's string table (`__STRS`), the machine state
+**Emission layout**: the shared runtime prelude (`comp/runtime/js/runtime.js`,
+embedded by `comp/src/js_prelude.rs` and exported as `RT`), the program's string table (`__STRS`), the machine state
 (`rt`, `st`, `iv`), the code-address table (`__NKAD`), one `F_<pc>` function per
 dynamic code segment (a segment is the instruction range until the next pc
 execution can re-enter: 0, any `'label`-call/goto/fn-reference target, any weave task, or
@@ -1941,7 +2397,7 @@ output to stdout, and on a runtime error writes `nk: <msg>` to stderr and
 exits with the run's rc. `module.exports = __NK_API`.
 
 **Op coverage**: every live opcode has a JavaScript implementation (the
-`RT` op table in `comp/src/js_prelude.rs`, 1:1 with the C prelude's set —
+`RT` op table in `comp/runtime/js/runtime.js`, 1:1 with the C prelude's set —
 core/containers/strings/regex, vector/tensor/matrix ops, iterators,
 threads (`spawn`/`chan`/shared-atomic), error containment (`try`/`retry`),
 time, file IO, shell ops, FFI, argv, JSON, bloom, compute). The rejected
@@ -1950,7 +2406,8 @@ shapes:
 - programs that `export`, and init-threads programs, are codegen errors
   (`exports: not supported by the JavaScript target`, `init threads: not
   supported by the JavaScript target`); `_syscall` dies at runtime with
-  `syscalls: not supported by the JavaScript target`.
+  `syscalls: not supported by the JavaScript target`; so is an extension op
+  without a JS implementation (SPEC "Extensions").
 - GPU compute: no Vulkan offload — the emitted program always takes the
   CPU code paths (the `--device` flag is accepted and has no effect, as if
   `--device cpu` were always in force).
@@ -1989,6 +2446,12 @@ the libc-stdio FFI subset (the glibc symbols `import c"…"` may use, over
 `stdin`/`stdout`/`stderr`/`nk_argc`/`nk_argv` and the `env.fs` table) read
 and write the same model. `stdin` is the `env.stdin` text, consumed by
 a cursor.
+
+**Invalid-*type* operands** — both targets die, but the diagnostic text may
+differ (the C runtime's generic `handle is null` vs the JS runtime's per-op
+`…: not a list`); `comp/tests/conformance.tsv` tracks this class as
+`die-any`. Valid-type failures (out of bounds, division by zero, a missing
+key) are byte-identical.
 
 **Shell ops** (`sh`, `shp`, `exec`): need node's `child_process`,
 delivered by the host (the `nkNode.cp` parameter of `web/nk.js`) or
@@ -2029,7 +2492,7 @@ contract, Filesystem model, and Shell ops above).
 
 **Parity gate**: `node web/tests/run_js.cjs` runs the full corpus against
 the committed `web/nk.js` bundle with the native `nk` as oracle —
-`comp/tests` t01–t19,
+`comp/tests` t01–t39,
 all `examples/` (including the single-file GNU transpiler targets and
 `text/`), all nine `bench/src` programs, and the `web/tests/*.n`
 micro-gates (with `neg_*.n` rejection checks). Each gate compares rc,

@@ -166,3 +166,70 @@ jobs:
             cargo test --manifest-path trans/Cargo.toml
             python3 qc/unix.py "$(command -v nk)" "$(command -v nks)" --quick
           '
+
+  # Everything below used to be manual-only: the compiler's unit tests (which
+  # include the SPEC drift guard), the package gate, the transpiler gates, and
+  # the emitted-output snapshot check.
+  unit-and-gates:
+    name: Compiler unit tests + local gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            comp
+            trans
+      - name: Compiler unit tests (includes the SPEC drift guard)
+        run: cargo test --manifest-path comp/Cargo.toml
+      - name: Build both compilers and the transpiler
+        run: |
+          cargo build --release --bins --manifest-path comp/Cargo.toml
+          cargo build --release --manifest-path trans/Cargo.toml
+      - name: Emitted C and JS are deterministic and match the snapshots
+        run: bash comp/tests/emit_snapshot.sh comp/target/release/nk
+      - name: The front end's per-pass program image matches its snapshot
+        run: bash comp/tests/emit_snapshot.sh --ir comp/target/release/nk
+      - name: Runtimes compile clean as source files (C -Wall -Wextra -Werror, JS node --check)
+        run: sh comp/tests/runtime_check.sh
+      - name: Per-op conformance (native and JavaScript targets agree)
+        run: sh comp/tests/conformance.sh comp/target/release/nk
+      - name: Package system gate (must leave no .nk/ in the repo)
+        run: |
+          sh comp/tests/pkg_gate.sh comp/target/release/nk
+          test ! -e .nk
+      - name: C to Nmerkar transpiler gates
+        run: bash trans/run_tests.sh
+      - name: Uruk host gates (HTTP, templates, and the editor in a headless Chrome)
+        # browser.mjs prints that it skipped when the runner's Node has no
+        # global WebSocket (Node 22+) or Chrome is absent: unverified, not failed
+        run: |
+          node --version
+          sh extensions/uruk/tests/host.sh comp/target/release/nk
+          sh extensions/uruk/tests/template.sh comp/target/release/nk
+          sh extensions/uruk/tests/browser.sh comp/target/release/nk
+      - name: GNU multi-file tool gates
+        run: bash trans/tests/gnu/run.sh
+
+  parity:
+    name: JS-target parity (native oracle vs wasm bundle)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: comp
+      - name: Native oracle
+        run: cargo build --release --bins --manifest-path comp/Cargo.toml
+      - name: Rebuild the web bundle and run the parity suite
+        run: |
+          node --version
+          bash web/tests/run_tests.sh
+      # run_js.cjs rebuilds web/nk.js from this commit first and compares
+      # every gate against comp/target/release/nk, so a stale committed
+      # bundle cannot pass. (The committed bundle itself is not byte-checked:
+      # wasm output varies with the stable toolchain.)

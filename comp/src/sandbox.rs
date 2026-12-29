@@ -23,16 +23,7 @@ pub const CAP_NAMES: [&str; 8] = [
 
 // helper name (op_*) -> capability. None = ungated op.
 pub fn op_capability(helper: &str) -> Option<&'static str> {
-    Some(match helper {
-        "op_slurp" | "op_feach" | "op_ffold" | "op_fsplit" | "op_fmatch" | "op_walk" => "fs.read",
-        // mmap maps a file read/write: needs both halves of fs
-        "op_mmap" => "fs.mmap",
-        "op_spit" | "op_femit" => "fs.write",
-        "op_sh" | "op_shp" | "op_exec" => "proc",
-        "op_malloc" | "op_free" | "op_buf" | "op_bufcopy" | "op_loadx" | "op_storex" => "raw.mem",
-        "op_argv" | "op_hasargs" | "op_argi" => "host.argv",
-        _ => return None,
-    })
+    crate::ops::by_helper(helper).and_then(|d| d.caps)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

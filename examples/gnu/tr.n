@@ -1,3 +1,4 @@
+; transpiled from tr_main.c
 import c"printf"(ptr,...)->int
 import c"fprintf"(ptr,ptr,...)->int
 import c"fputc"(int,ptr)->int
@@ -20,14 +21,15 @@ extern "stdin"
 extern "stderr"
 0 rv! 0 fr! 0 frv! 0 pt!
 ret
+; fn main() @ tr_main.c:9
 entry:
-1 v0!
-0 v1!
-0 v2!
-0 v3!
-0 v4!
-0 v5!
-1 v6!
+1 v0! ; i
+0 v1! ; delete_mode
+0 v2! ; squeeze
+0 v3! ; nfiles
+0 v4! ; string1
+0 v5! ; string2
+1 v6! ; j
 c1 b2 while
 v3 1 lt not i9 if
 v3 2 lt not i10 if
@@ -38,13 +40,13 @@ ret
 c1:
 fr not v6 extern "nk_argc" load lt and ret
 b2:
-v6 8 mul extern "nk_argv" load add load v7!
+v6 8 mul extern "nk_argv" load add load v7! ; name
 0 v7 "" 'strstr add load 255 and 45 eq 1 v7 "" 'strstr add load 255 and 0 eq not mul not not i3 if
 v3 1 add v3! 
 v6 1 add v6! 
 0 ret
 i3:
-1 v8!
+1 v8! ; k
 c4 b5 while
 v6 1 add v6! 
 continue
@@ -75,8 +77,9 @@ extern "stderr" load "tr: missing operand\n" 0 'fprintf
 1 'exit
 0 ret
 b13:
-0 1 sub v10!
-0 v11!
+; c = v9
+0 1 sub v10! ; prev_c
+0 v11! ; in_squeeze
 c14 b15 while
 0 'exit
 0 ret
@@ -85,8 +88,8 @@ fr not 1 and ret
 b15:
 'getchar v9! 
 v9 -1 eq i16 if
-0 v12!
-0 v13!
+0 v12! ; in_string1
+0 v13! ; k
 c17 b18 while
 v1 v12 mul not not i22 if
 v2 v12 mul not not i23 if
@@ -107,8 +110,8 @@ i19:
 break
 0 ret
 i20:
-v13 1 sub v4 "" 'strstr add load 255 and v14!
-v13 1 add v4 "" 'strstr add load 255 and v15!
+v13 1 sub v4 "" 'strstr add load 255 and v14! ; range_start
+v13 1 add v4 "" 'strstr add load 255 and v15! ; range_end
 v9 v14 lt not v9 v15 gt not mul not not i21 if
 v13 2 add v13! 
 continue
@@ -130,8 +133,8 @@ i24:
 continue
 0 ret
 i25:
-0 v16!
-0 v17!
+0 v16! ; k
+0 v17! ; found
 c27 b28 while
 v17 i31 e32 if_else
 0 ret
@@ -151,10 +154,10 @@ v16 2 add v16!
 continue
 0 ret
 i31:
-0 v18!
-0 v19!
+0 v18! ; j
+0 v19! ; count
 c33 b34 while
-0 v20!
+0 v20! ; pos
 c37 b38 while
 v20 1 sub v5 "" 'strstr add load 255 and 'putchar 
 0 ret

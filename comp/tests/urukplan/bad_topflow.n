@@ -1,0 +1,9 @@
+; urukplan/bad_topflow — a handler-side op in the top-level flow: there is
+; no request there (the host's own message).
+use "uruk"
+1 x! show
+"/" home page
+ret serve
+
+home:
+  "<p>hi</p>" ret html

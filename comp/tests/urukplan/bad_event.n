@@ -1,0 +1,14 @@
+; urukplan/bad_event — one event bound twice on the same element, in both
+; spellings of the binding (Nmerkar-Uruk.md: "Declare each event once per
+; element").
+use "uruk"
+"/notes/:id" editor page
+ret serve
+
+editor: id!
+  updateText action
+  "<button onClick={updateText} @click={updateText}>go</button>"
+  ret html
+
+updateText: id! draft!
+  ret id "Note.text" draft write

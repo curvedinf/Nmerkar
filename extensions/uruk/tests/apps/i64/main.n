@@ -1,0 +1,20 @@
+use "uruk"
+"Note" { "owner" "int" "n" "int" } model
+
+"/notes/:id" editor page
+"/api/notes/:id" note api
+ret serve
+
+editor: id!
+  id "Note.n" read n! show
+  update action
+  "<p>{n}</p>"
+  ret html
+
+note: id!
+  id "Note.n" read n! show
+  ret
+
+update: id! draft!
+  id "Note.n" draft write
+  ret

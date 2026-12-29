@@ -1,0 +1,320 @@
+//! `nk uruk` command family. The commands share the normal front end and
+//! native backend; they do not define a second language or runtime.
+
+use crate::ast::*;
+use crate::diag::Diagnostic;
+use crate::gen::GenOptions;
+use crate::compute::GpuPlan;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Compiled {
+    program: Program,
+    _structs: StructMap,
+    _exts: crate::ext::Extensions,
+    csrc: String,
+    links: Vec<String>,
+}
+
+fn error(stage: &'static str, message: impl Into<String>) -> Diagnostic {
+    Diagnostic::user(stage, None, message.into())
+}
+
+fn module_name(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "main".to_string())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect()
+}
+
+fn compile_file(path: &str) -> Result<Compiled, Diagnostic> {
+    let src = fs::read_to_string(path).map_err(|e| error("uruk", format!("cannot read {}: {}", path, e)))?;
+    let toks = crate::lex::lex_source(&src);
+    let mut uses = Vec::new();
+    for (_, tok) in &toks {
+        if let Tok::Use(spec) = tok {
+            let (id, _) = crate::pkg::split_ref(&spec.source);
+            if crate::pkg::is_schemed(&id) {
+                return Err(error("uruk", "schemed package uses are not supported by this command yet"));
+            }
+            uses.push(spec.source.clone());
+        }
+    }
+    let base = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+    let mut exts = crate::ext::Extensions::default();
+    for name in &uses {
+        exts.load(name, Some(base)).map_err(|d| d)?;
+    }
+    exts.install();
+    let mut structs = HashMap::new();
+    let pure = crate::sandbox::parse_ufs(
+        "name uruk-pure\ndeny fs.* proc ffi.import raw.* host.argv\nallow ffi.use\nallow-module uruk\n",
+        "uruk pure policy",
+    );
+    let caps = crate::sandbox::effective(
+        Some((&pure, "uruk pure policy")),
+        None,
+        &[],
+        &[],
+        &[],
+        Path::new("."),
+    );
+    let parsed = crate::parse::parse_with_ext(toks, &mut structs, &caps, Some(&exts), &exts.used(&uses));
+    let program = crate::front::compile(vec![parsed], vec![module_name(path)], &[false], &[], &mut structs)?;
+    let csrc = crate::gen::gen(
+        &program,
+        &structs,
+        &GenOptions::default(),
+        &GpuPlan::default(),
+        "",
+        &exts.c_text(),
+    );
+    let mut links = vec!["-lpthread".to_string(), "-lm".to_string()];
+    for name in &program.uses {
+        if exts.index_of(name).is_none() {
+            links.push(format!("-l{}", name));
+        }
+    }
+    for ext in &exts.list {
+        links.extend(ext.links.iter().map(|l| format!("-l{}", l)));
+    }
+    Ok(Compiled { program, _structs: structs, _exts: exts, csrc, links })
+}
+
+fn plan_text(program: &Program) -> String {
+    let Some(_) = program.uruk else {
+        return "no Uruk plan\n".to_string();
+    };
+    let dump = program.dump();
+    dump.find("; uruk plan\n").map(|at| dump[at..].to_string()).unwrap_or_else(|| "no Uruk plan\n".to_string())
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn build(program: &Compiled) -> Result<PathBuf, Diagnostic> {
+    let key = fnv1a(format!("{}\u{1}{}\u{1}{}", env!("CARGO_PKG_VERSION"), program.csrc, program.links.join(" ")).as_bytes());
+    let cache = crate::cache::Cache::open().map_err(|m| error("uruk", m))?;
+    let bins = match cache.lookup(key) {
+        crate::cache::Lookup::Hit(bin) => bin,
+        crate::cache::Lookup::Refused(bin) => {
+            let _ = fs::remove_file(&bin);
+            crate::driver::build_cached(&cache, key, &program.csrc, &program.links, false)
+        }
+        crate::cache::Lookup::Miss => crate::driver::build_cached(&cache, key, &program.csrc, &program.links, false),
+    };
+    cache.evict_excess(key);
+    Ok(bins)
+}
+
+fn input_and_output(args: &[String]) -> Result<(String, Option<String>), Diagnostic> {
+    let mut input = None;
+    let mut output = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                output = Some(args.get(i).ok_or_else(|| error("uruk", "-o needs a path"))?.clone());
+            }
+            "--device" => {
+                i += 1;
+                let _ = args.get(i).ok_or_else(|| error("uruk", "--device needs a value"))?;
+            }
+            flag if flag.starts_with('-') => return Err(error("uruk", format!("unknown option `{}`", flag))),
+            value => {
+                if input.replace(value.to_string()).is_some() {
+                    return Err(error("uruk", "expected exactly one input file"));
+                }
+            }
+        }
+        i += 1;
+    }
+    let input = input.ok_or_else(|| error("uruk", "expected an input .n file"))?;
+    Ok((input, output))
+}
+
+fn cmd_explain(args: &[String]) -> Result<(), Diagnostic> {
+    let (input, route) = match args {
+        [input] => (input.clone(), None),
+        [input, route] => (input.clone(), Some(route.clone())),
+        _ => return Err(error("uruk", "usage: nk uruk explain FILE [ROUTE]")),
+    };
+    let compiled = compile_file(&input)?;
+    let text = plan_text(&compiled.program);
+    if let Some(route) = route {
+        println!("; route {}", route);
+        for line in text.lines() {
+            if line.starts_with(';') || line.contains(&route) {
+                println!("{}", line);
+            }
+        }
+    } else {
+        print!("{}", text);
+    }
+    Ok(())
+}
+
+fn write_client_module(compiled: &Compiled, input: &str, output: Option<&str>) -> Result<PathBuf, Diagnostic> {
+    let path = output
+        .map(|out| format!("{}.client.js", out))
+        .unwrap_or_else(|| format!("{}.client.js", input));
+    let module = crate::gen_js::gen_js_client_module(&compiled.program, &compiled._structs, &compiled._exts);
+    fs::write(&path, module).map_err(|e| error("uruk", format!("cannot write {}: {}", path, e)))?;
+    Ok(PathBuf::from(path))
+}
+
+fn json_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn write_deployment_manifest(compiled: &Compiled, input: &str, output: Option<&str>) -> Result<PathBuf, Diagnostic> {
+    let path = output
+        .map(|out| format!("{}.uruk.json", out))
+        .unwrap_or_else(|| format!("{}.uruk.json", input));
+    let mut json = String::from("{\"contract\":1,\"policy\":\"uruk-pure\",\"capabilities\":{\"deny\":[\"fs.*\",\"proc\",\"ffi.import\",\"raw.*\",\"host.argv\"],\"allow\":[\"ffi.use\"],\"modules\":[\"uruk\"]},\"models\":[");
+    if let Some(plan) = &compiled.program.uruk {
+        for (index, model) in plan.models.iter().enumerate() {
+            if index > 0 { json.push(','); }
+            json.push_str(&format!("{{\"name\":{},\"fields\":[", json_string(&model.name)));
+            for (field_index, (name, ty)) in model.fields.iter().enumerate() {
+                if field_index > 0 { json.push(','); }
+                json.push_str(&format!("{{\"name\":{},\"type\":{}}}", json_string(name), json_string(ty)));
+            }
+            json.push_str("]}");
+        }
+        json.push_str("],\"routes\":[");
+        for (index, route) in plan.routes.iter().enumerate() {
+            if index > 0 { json.push(','); }
+            json.push_str(&format!(
+                "{{\"pattern\":{},\"handler\":{},\"public\":{},\"api\":{}}}",
+                json_string(&route.pattern),
+                route.handler.as_deref().map(json_string).unwrap_or_else(|| "null".to_string()),
+                route.public,
+                route.api
+            ));
+        }
+        json.push_str("],\"actions\":[");
+        for (index, action) in plan.actions.iter().enumerate() {
+            if index > 0 { json.push(','); }
+            json.push_str(&format!("{{\"name\":{},\"arity\":{},\"params\":[", json_string(&action.name), action.arity));
+            for (param_index, name) in action.params.iter().enumerate() {
+                if param_index > 0 { json.push(','); }
+                let ty = action.param_types.get(param_index).cloned().flatten();
+                json.push_str(&format!("{{\"name\":{},\"type\":{}}}", json_string(name), ty.as_deref().map(json_string).unwrap_or_else(|| "null".to_string())));
+            }
+            json.push_str("]}");
+        }
+    }
+    json.push_str("]}");
+    fs::write(&path, json).map_err(|e| error("uruk", format!("cannot write {}: {}", path, e)))?;
+    Ok(PathBuf::from(path))
+}
+
+fn cmd_build(args: &[String]) -> Result<(), Diagnostic> {
+    let (input, output) = input_and_output(args)?;
+    let compiled = compile_file(&input)?;
+    let bins = build(&compiled)?;
+    let client_output = write_client_module(&compiled, &input, output.as_deref())?;
+    let manifest_output = write_deployment_manifest(&compiled, &input, output.as_deref())?;
+    if let Some(out) = output {
+        fs::copy(&bins, &out).map_err(|e| error("uruk", format!("cannot copy {} to {}: {}", bins.display(), out, e)))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&out, fs::Permissions::from_mode(0o700))
+                .map_err(|e| error("uruk", format!("cannot make {} executable: {}", out, e)))?;
+        }
+        println!("{}", out);
+    } else {
+        println!("{}", bins.display());
+    }
+    println!("{}", client_output.display());
+    println!("{}", manifest_output.display());
+    Ok(())
+}
+
+fn cmd_dev(args: &[String]) -> Result<(), Diagnostic> {
+    let (input, output) = input_and_output(args)?;
+    let compiled = compile_file(&input)?;
+    let mut bins = build(&compiled)?;
+    let _client_output = write_client_module(&compiled, &input, output.as_deref())?;
+    let _manifest_output = write_deployment_manifest(&compiled, &input, output.as_deref())?;
+    if let Some(out) = output {
+        fs::copy(&bins, &out).map_err(|e| error("uruk", e.to_string()))?;
+        bins = PathBuf::from(out);
+    }
+    let status = Command::new(&bins)
+        .env("NK_CAP_CEILING", "")
+        .status()
+        .map_err(|e| error("uruk", format!("cannot run {}: {}", bins.display(), e)))?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn cmd_test(args: &[String]) -> Result<(), Diagnostic> {
+    let (input, _) = input_and_output(args)?;
+    let compiled = compile_file(&input)?;
+    let bins = build(&compiled)?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| error("uruk", format!("cannot allocate a test port: {}", e)))?;
+    let port = listener.local_addr().map_err(|e| error("uruk", e.to_string()))?.port();
+    drop(listener);
+    let root = Path::new("/tmp/opencode").join(format!("nk-uruk-test-{}", std::process::id()));
+    fs::create_dir_all(&root).map_err(|e| error("uruk", e.to_string()))?;
+    let db = root.join("ledger.db");
+    let mut child = Command::new(&bins)
+        .env("URUK_PORT", port.to_string())
+        .env("URUK_DB", &db)
+        .env("URUK_POOLS", "default:1")
+        .env("NK_CAP_CEILING", "")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| error("uruk", format!("cannot start test host: {}", e)))?;
+    let mut ok = false;
+    for _ in 0..100 {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            use std::io::{Read, Write};
+            let _ = stream.write_all(b"GET /_uruk/me HTTP/1.0\r\nHost: localhost\r\n\r\n");
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            if response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200") {
+                ok = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&root);
+    if !ok {
+        return Err(error("uruk", "the test host did not answer /_uruk/me with 200"));
+    }
+    println!("uruk test: smoke pass");
+    Ok(())
+}
+
+pub fn cmd_uruk(args: &[String]) {
+    let result = match args.first().map(String::as_str) {
+        Some("explain") => cmd_explain(&args[1..]),
+        Some("build") => cmd_build(&args[1..]),
+        Some("dev") => cmd_dev(&args[1..]),
+        Some("test") => cmd_test(&args[1..]),
+        _ => Err(error("uruk", "usage: nk uruk dev|build|explain|test ...")),
+    };
+    if let Err(d) = result {
+        crate::diag::fail(d);
+    }
+}

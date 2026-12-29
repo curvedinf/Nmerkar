@@ -13,7 +13,7 @@
 //   - phase-1 gating is compile-time: package TUs parse under a Caps built
 //     from the granted set, so ops outside the grant are compile errors.
 
-use crate::ast::Parsed;
+use crate::ast::Program;
 use crate::ast::UseSpec;
 use crate::sandbox::{self, resolve_cap, Caps, SandboxFile, Tri, CAP_NAMES};
 use crate::user_err;
@@ -799,7 +799,7 @@ pub struct LoadedPkg {
     pub pin: Pin,
     pub meta: PkgMeta,
     pub grant: Vec<String>, // union over use sites (phase-2 semantics)
-    pub tus: Vec<Parsed>,
+    pub tus: Vec<Program>,
     pub mods: Vec<String>, // defmod per TU (== alias: a package is one namespace)
 }
 
@@ -1057,7 +1057,7 @@ pub fn resolve_and_load(
         }
         root_of_alias.insert(alias.clone(), root.clone());
         let pkg_caps = crate::sandbox::caps_for_grants(&grant, base_dir);
-        let mut tus: Vec<Parsed> = Vec::new();
+        let mut tus: Vec<Program> = Vec::new();
         let mut seen_labels: HashMap<String, String> = HashMap::new(); // label -> file
         for (ti, (rel, sha)) in src.tu_files.iter().enumerate() {
             let mut toks = crate::lex::lex_source(&blob_contents(sha));
@@ -1125,7 +1125,7 @@ pub fn resolve_and_load(
 /// Post-merge registration of extra aliases (same content bound under a
 /// second name): every mangled label and qualified struct gains a twin.
 pub fn register_extra_aliases(
-    parsed: &mut crate::ast::Parsed,
+    parsed: &mut crate::ast::Program,
     structs: &mut crate::ast::StructMap,
     alias: &str,
     extras: &[String],
@@ -2080,7 +2080,7 @@ mod tests {
 
     #[test]
     fn approvals_parse() {
-        let a = parse_approvals("approve source=gh:a/lib root=nkph1:ff date=2026-10-14 by=chase\n");
+        let a = parse_approvals("approve source=gh:a/lib root=nkph1:ff date=2026-10-14 by=test-user\n");
         assert_eq!(a.len(), 1);
         assert!(approved(&a, "gh:a/lib", "nkph1:ff"));
         assert!(!approved(&a, "gh:a/lib", "nkph1:ee"));

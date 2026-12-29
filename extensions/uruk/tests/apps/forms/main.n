@@ -1,0 +1,38 @@
+; forms — the browser runtime's own fixture (tests/browser.mjs): a form
+; whose built-in validation the runtime must respect (novalidate puts the
+; check on the runtime's side, not the browser's), a pending save that
+; suppresses repeat submissions whatever the draft holds, and the marked
+; elements — spans, attribute and text bindings, event-bound buttons —
+; the patch tests reconcile by key. Not an example of style.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/" editor page
+ret serve
+
+editor:
+  1 "Note.text" read text! show
+  saveText action
+  ping action
+  "
+    <h1>Forms</h1>
+    <form novalidate onSubmit={saveText}>
+      <label>
+        Note
+        <textarea name='draft' required>{text}</textarea>
+      </label>
+
+      <button>Save</button>
+    </form>
+    <p>mirror <textarea name='mirror'>{text}</textarea></p>
+    <p><span>{text}</span> and <span>{text}</span></p>
+    <p><a href='/x-{text}'>link</a> <input value={text} readonly></p>
+  "
+  ret html
+
+saveText: draft!
+  ret 1 "Note.text" draft write
+
+ping:
+  1 "Note.text" read consume
+  ret

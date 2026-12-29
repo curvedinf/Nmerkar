@@ -38,6 +38,11 @@ f type_of 22 eq check
 cond2 more while
 a2 55 eq check
 
+; 8. a pub label answers to two names (bare and module-qualified). The
+;    guarded-bind die text baked into the emitted code must name one of
+;    them, the same on every run.
+7 'boxed 7 eq check
+
 ; 8. method dispatch: 'recv.method is the call
 [1 2 3] lst!
 lst 'lst.length 3 eq check
@@ -70,3 +75,6 @@ worker: ret 42
 more: a2 b2 add t2!  b2 a2!  t2 b2!  i2 1 sub i2!
   ret 0
 cond2: ret i2 0 gt
+pub
+boxed: v!
+  ret v

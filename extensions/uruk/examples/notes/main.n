@@ -1,0 +1,45 @@
+; notes — the note editor of Nmerkar-Uruk.md, the part that needs no
+; worker: a page that shows a note and a form that saves it, a JSON
+; endpoint with the same shown values, the principal as JSON, and a public
+; home page.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/notes/:id" editor page
+"/api/notes/:id" noteInfo api
+"/api/me" whoami api
+"/" home public page
+ret serve
+
+editor: id!
+  id "Note.text" read text! show
+  updateText action
+  "
+    <h1>Note</h1>
+    <form onSubmit={updateText}>
+      <label>
+        Note
+        <textarea name='draft'>{text}</textarea>
+      </label>
+
+      <button>Save</button>
+      <button onClick={updateText('')}>Clear</button>
+    </form>
+  "
+  ret html
+
+updateText: id! draft!
+  ret id "Note.text" draft write
+
+noteInfo: id!
+  id "Note.text" read content! show
+  content length bytes! show
+  ret
+
+whoami:
+  me who! show
+  ret
+
+home:
+  "<h1>Notes</h1><p><a href='/notes/1'>Open your note</a></p>"
+  ret html

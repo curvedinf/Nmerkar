@@ -164,7 +164,8 @@ fn find_manifest(name: &str, base: Option<&std::path::Path>) -> Option<String> {
     None
 }
 
-/// Generate the agent SKILL.md template with the live opcode list.
+/// The agent SKILL.md template (`src/skill_template.md`) with the live
+/// opcode count and list filled in.
 fn skill_template() -> String {
     // Pair each live opcode with its dense glyph and usage
     let op_entries: Vec<String> = OP_NAMES
@@ -187,221 +188,9 @@ fn skill_template() -> String {
         })
         .flatten()
         .collect();
-    let count = op_entries.len();
-    let op_list = op_entries.join("\n");
-
-    format!(
-r#"---
-name: nmerkar
-description: |
-  Use Nmerkar (`nk`) for all inline custom tools — counting lines, transforming data, inspecting files, quick scripts. Nmerkar is based on a managed hidden stack, compiled to C then native via `cc`, designed for LLM-authored scripts (low token count, fast, reliable). Text mode (mnemonic, `.n`) is the default; dense mode (glyph, `.nd`) is experimental, for token-critical one-off scripts. Invoke inline with `nk "<code here>"` (last positional arg is treated as source if no file matches), or pipe stdin with `nk -`.
----
-
-# Nmerkar (nk) Agent Skill
-
-Nmerkar is a dynamically typed, weakly typed language based on a **managed hidden stack**, compiled to C then native via `cc`.
-Programs are terse (low token count), fast, and reliable — designed for LLM-authored scripts.
-Cells are untyped 64-bit values at runtime — ints, floats, and pointers freely interconvert.
-Type inference happens at compile time where possible, but types are not enforced at the language level.
-
-The data stack is an implementation detail. Source code reasons about **named local/shared variables**, **literal constants**, and **the return value of the immediately preceding op**.
-
-> **Maintenance:** When `nk` is updated, regenerate this file with `nk --skill` to refresh the opcode list.
-
-## Inline usage
-
-Run code inline without saving a file:
-```
-nk '"hello" print'
-nk -e '"hello" print'          ; -e/--eval: explicit inline source (main TU)
-nk -e 'prog' file2.n           ; inline main TU + extra file TUs behind it
-```
-Or pipe via stdin with `echo '...' | nk -`
-
-## Encoding
-
-Text is the default encoding. Nmerkar has two encodings:
-
-- **Text** (mnemonic mode, `.n`): human-readable ASCII mnemonics like `add`, `if`, `get`.
-  The default — use it for saved programs, shared code, and inline scripts.
-- **Dense** (glyph mode, `.nd`): **experimental** single-token emoji glyphs, optimized
-  for LLM token efficiency. Opt in only for one-off tools where token count matters.
-
-The compiler auto-detects the encoding per file: any character at or above U+13000 = dense;
-otherwise text.
-
-## Quick reference
-
-- Values flow through named variables and op results, not a user-visible stack.
-- Comments: `;` to end of line.
-- Numbers: self-evaluating. Negative numbers allowed in text mode.
-- Strings: `"hello\n"` — escapes: \n \t \r \0 \\ \"
-- Variables: `x!` stores (pass-through — the value stays on the stack); a bare `x` is the load. A plain name assigned at a TU's top level declares a **shared variable** (atomic, thread-safe); `x++` / `x+=` increment/accumulate.
-- Labels: `name:` defines; a bare `name` is an implicit **fn reference** (a value — store it, pass it to any callback op); `'name` calls it. Labels may declare input parameters: `add2: a! b!` then `3 4 'add2`.
-- Control flow: `if` (cond `body`), `if_else` (cond `then` `else`), `while` (`cond` `body`), `for` (`count|coll` `body`) — bodies are fn references; the cond may be a plain value or a fn reference (called per iteration for `while`); `for` iterates a count (the body receives the index) or a list/array/tensor (the body receives each element); `break`/`continue` in loop bodies only.
-- Every label body must end with `ret` (returns null when bare; `ret expr` returns the value; `ret a b c` returns a list).
-- Container literals: `[1 2 3]` list, `{{ "a" 1 }}` dict, `[1 2] int array` typed array.
-- Entry point: top-level code is the program (labels may be defined before or between main-flow statements — the compiler hoists them behind the main flow); `entry:` marks where execution starts (implicit jump from pc 0); a program with no top-level code enters at the first label.
-- Files: `walk` lists files recursively — `root pattern walk` returns sorted full paths of regular files whose basename matches the fnmatch pattern (dirs traversed not returned, symlinked dirs not followed); it needs only `fs.read`, so it works under the default sandbox policy.
-- Printing: `print` consumes the top-of-stack value and prints a type-aware, recursive representation. Use `format` to build a formatted string: `x "v=%d" format print`.
-- Shell: `shell` takes a command string (`/bin/sh -c`) or a **list of strings** — the list form execs argv directly with no shell and no quoting — and returns **one list**: `[stdout, stderr, status]`. Extract with a positional destructure bind: `["echo" "hi"] shell out# err# status#`, or `"cmd" shell out# _# _#` to keep only stdout.
-- Multi-return ops (`shell`, `regex_match`, `next`, `scan`, `try`) return a list; extract slots with the positional destructure binds `a# b# _# c#` (`_#` discards). `try` yields `[result, ok]` — `: body ret try v# ok#` binds both.
-- Anonymous functions: `: x! x x mul ret` is a one-line inline fn (a fn cell like any other); `':` applies one immediately with a list argument vector.
-- On return, a label/task/callback discards every intermediate value; only the single `ret` value reaches the caller.
-- Modules: `use "name"` links -l<name> and loads mods/<name>.ufm manifest.
-- FFI: `import c"fn"(arg_types)->ret` declares C functions.
-
-## Reserved words
-
-**Every opcode mnemonic is a reserved identifier.** You cannot use any of them as label names or variable names. The full list is in the opcode list below. For example, `iter:` is illegal because `iter` is an opcode — use a different name like `walk:` or `each:`.
-
-## Common mistakes
-
-**There are NO inline block keywords.** `else` and `then` are NOT opcodes. You cannot write Forth-style `if ... else ... then`. You MUST define separate labels and pass them as fn references (bare names):
-```
-cond yes if                          ; one-branch
-cond then_label else_label if_else   ; two-branch
-```
-Where `yes:`, `then_label:`, `else_label:` are labels ending with `ret`.
-
-**`eq` compares ints and floats by value, pointers by identity.** String comparison with `eq` is unreliable — use `regex_match`, `starts_with`, `ends_with`, or `find` for string equality. Use `structural_equal`/`structural_not_equal` for strict equality.
-
-**`split` on text with a trailing separator creates an empty trailing element.** For example `"a\nb\n" "\n" split` produces `["a", "b", ""]`. Filter empties: `lines nonempty filter` where `nonempty: s! s length 0 gt ret`.
-
-**`split` is destructive** — it writes NULs into the source string in-place. Copy the string first if you need the original afterwards.
-
-**`regex_split` may produce unexpected results.** Prefer `split` (literal separator) which is reliable.
-
-**`add_to` argument order is `dict key amount`.** Not amount-first: `d "x" 5 add_to`.
-
-**`write_file` argument order is `path str`** — path is FIRST, content is SECOND (unlike shell redirection).
-
-**`shell` idiom to keep only stdout:** `"cmd" shell out# _# _#` (binds the stderr and status slots to discards, binds stdout in `out`).
-
-**Use shared variables (a plain name assigned at the top level) for state shared across labels** called via `if`/`for`/`filter`/`file_fold_lines` callbacks. Locals (`x!` stores, bare `x` loads) are scoped to the calling function and may not be visible inside callback labels.
-
-## Container construction
-
-Literals and opcodes both work:
-
-| Construct | Syntax | Notes |
-|-----------|--------|-------|
-| Empty list | `[]` or `list` | literal is preferred |
-| Empty dict | `{{}}` or `dict` | literal is preferred |
-| List | `[1 2 3]` | element expressions net exactly one cell each |
-| Dict | `{{ "a" 1 "b" 2 }}` | alternating key/value; even count required |
-| Typed array | `[0 1 2] int array` or `len int array` | type = type id: int=0, float=1, ptr=2, byte=3 |
-| Tensor | `[1.0 2.0] float tensor` | same as array |
-| String | `"hello\n"` or `_str` | bare quoted strings are preferred |
-
-Containers are references: `append` (and every mutation op) acts in place and returns the same handle — all names bound to a handle see the change (`lst 42 append` is enough; `copy` makes a deep copy)
-
-## Key opcode signatures
-
-Common ops with non-obvious stack signatures:
-
-| Op | Stack effect | Notes |
-|----|-------------|-------|
-| `shell` | `cmd → [stdout,stderr,status]` | 3 return values as a list; cmd: string via `/bin/sh -c`, or a list of strings = direct argv exec (no shell, no quoting) |
-| `print` | `v →` | type-aware recursive representation; top-level strings print raw |
-| `format` | `args… fmt → str` | build a formatted string, then `print` it |
-| `split` | `str sep → list` | literal separator (empty sep: dies); **destructive** |
-| `join` | `list sep → str` | |
-| `read_file` | `path → str` | whole file |
-| `write_file` | `path str →` | create/truncate |
-| `walk` | `root pattern → list` | recursive file listing: full paths of regular files whose basename matches (fnmatch), sorted; needs only `fs.read` |
-| `array` | `[len_or_list] type → h` | list form copies elements |
-| `iter` | `h → it` | create cursor from any collection |
-| `next` | `it → [value, more]` | `more`=0 means exhausted (`value` is 0) |
-| `collect` | `it → list` | drain iterator into a list |
-| `file_fold_lines` | `path init fn → acc` | streaming reduce over file lines; fn is `(acc line → acc)` |
-| `file_each_line` | `path fn →` | call fn per line; fn is `(line → )`, stops early if fn returns 0 |
-| `for` | `count\|coll body →` | count: the body receives the loop index k; list/array/tensor: the body receives each ELEMENT (length captured at entry) |
-| `filter` | `list pred → list'` | pred is `(elem → 0/1)` |
-| `array_map` | `arr fn → arr'` | fn is `(elem → elem')` |
-| `array_reduce` | `arr init fn → acc` | fn is `(acc elem → acc)` |
-
-## Worked examples
-
-### Count lines in all .rs files (inline, no shell — fs.read only)
-```
-nk -e '0 total!
-count: p! p 0 step file_fold_lines total add total! ret
-step: acc! _! acc 1 add ret
-"." "*.rs" walk count for total print ret'
-```
-
-### file_fold_lines to count lines in a file
-```
-"data.txt" 0 step file_fold_lines "lines: %d" format print ret
-step: acc! _!
-  acc 1 add ret
-```
-
-### for loop (count form and collection form)
-```
-5 body for "done" print ret
-body:
-  i! i "%d" format print ret
-
-[10 20 30] sumeach for t print ret   ; iterates ELEMENTS: 60 (0 t! declares t)
-sumeach: v! t v add t! ret 0
-```
-
-### Sum a list of numbers
-```
-[10 20 30] int array 0 addup array_reduce "sum: %d" format print ret
-addup: a! v!
-  a v add ret
-```
-
-### Double every element in an array
-```
-5 int array nums!
-nums dbl array_map nums!
-consume
-nums 0 get "first: %d" format print ret
-dbl: v!
-  v 2 mul ret
-```
-
-### Keep elements greater than 3
-```
-0 10 range big filter length "kept: %d" format print ret
-big: v!
-  v 3 gt ret
-```
-
-### Count lines matching a pattern in a file
-```
-"log.txt" 0 count_err file_fold_lines "errors: %d" format print ret
-count_err: acc! line!
-  line "ERROR" starts_with acc add ret
-```
-
-### Transform a list of strings to uppercase
-```
-list "hello" append "world" append iter ucase iter_map collect "\n" join print ret
-ucase: v!
-  v uppercase ret
-```
-
-## Best practices
-
-- Prefer named variables over chaining more than two ops in a row.
-- Use locals (`x!` stores, bare `x` loads) for function-scoped state, shared variables (top-level plain-name assignment) for shared state.
-- Prefer structured ops (`filter`, `sort`, `array_map`, `array_reduce`) over manual loops.
-- Use `read_file`/`write_file` for file I/O, `shell` for shell commands, `parse_json`/`to_json` for structured data.
-- Text mode is the default for everything; dense mode is experimental — opt in only for token-critical one-off scripts.
-- Test with: `nk program.n` (compiles, caches, and runs in one step).
-
-## Opcode list ({count} live opcodes)
-
-{op_list}
-"#,
-        count = count,
-        op_list = op_list
-    )
+    include_str!("skill_template.md")
+        .replace("{count}", &op_entries.len().to_string())
+        .replace("{op_list}", &op_entries.join("\n"))
 }
 
 /// Enable Rust compiler backtraces before normal CLI parsing can panic.
@@ -462,6 +251,33 @@ pub fn run(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     }
 }
 
+/// Compile `csrc` into the cache under `key` and return the binary's path.
+/// A failing C compiler keeps the generated source for inspection.
+pub(crate) fn build_cached(
+    cache: &crate::cache::Cache,
+    key: u64,
+    csrc: &str,
+    links: &[String],
+    debug: bool,
+) -> std::path::PathBuf {
+    cache
+        .insert(key, |cfile, bin| {
+            fs::write(cfile, csrc)
+                .map_err(|e| crate::cache::InsertError::Build(format!("cannot write {}: {}", cfile.display(), e)))?;
+            crate::cc::compile(cfile, bin, links, debug).map_err(|e| match e {
+                crate::cc::CcError::Spawn(m) => crate::cache::InsertError::Build(format!("failed to run cc: {}", m)),
+                crate::cc::CcError::Failed => crate::cache::InsertError::CompileFailed(cfile.to_path_buf()),
+            })
+        })
+        .unwrap_or_else(|e| match e {
+            crate::cache::InsertError::Build(m) => user_err!("driver", None, "{}", m),
+            crate::cache::InsertError::CompileFailed(c) => {
+                eprintln!("nk: cc failed; C source kept at {}", c.display());
+                std::process::exit(1);
+            }
+        })
+}
+
 fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     // package subcommands (both binaries): fetching is driver-level, and
     // compile itself never fetches (SPEC.md "Packages")
@@ -481,169 +297,44 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
         crate::pkg::cmd_run(&args[2..], baked_sb);
         return;
     }
-    let mut inputs: Vec<String> = Vec::new();
-    let mut output: Option<String> = None;
-    let mut emit_c = false;
-    let mut emit_js = false;
-    let mut emit_text_f = false;
-    let mut emit_dense_f = false;
-    let mut compile_only = false;
-    let mut convert = false;
-    let mut run_args: Vec<String> = Vec::new();
-    let mut gc_threshold: Option<u64> = None;
-    let mut gc_off = false;
-    let mut force_mt = false;
-    let mut profile = false;
-    let mut coverage = false;
-    let mut debug = false;
-    // sandbox / compute flags
-    let mut policy: Option<String> = None;
-    let mut sandbox_files: Vec<String> = Vec::new();
-    let mut workspace_roots: Vec<String> = Vec::new();
-    let mut allow_caps: Vec<String> = Vec::new();
-    let mut eval_src: Option<String> = None;
-    let mut show_caps = false;
-    let mut device: Option<String> = None;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--" => {
-                // everything after `--` is the program's argv, not ufc input
-                i += 1;
-                run_args = args[i..].to_vec();
-                break;
-            }
-            "-o" => {
-                i += 1;
-                output = Some(args.get(i).unwrap_or_else(|| user_err!("driver", None, "-o needs an argument")).clone());
-            }
-            "-c" => compile_only = true,
-            "--gc-threshold" => {
-                i += 1;
-                gc_threshold = Some(args.get(i).unwrap_or_else(|| user_err!("driver", None, "--gc-threshold needs a byte value (e.g. 1000000)")).parse::<u64>()
-                    .unwrap_or_else(|e| user_err!("driver", None, "--gc-threshold: {}", e)));
-            }
-            "--gc-off" => gc_off = true,
-            "--mt" => force_mt = true,
-            "--profile" => profile = true,
-            "--coverage" => coverage = true,
-            "--debug" | "-D" => debug = true,
-            "--compiler-backtrace" | "--compiler-backtrace=full" => {},
-            "--diag=json" => {},
-            s if s.starts_with("--compiler-backtrace=") => {
-                user_err!("driver", None, "--compiler-backtrace accepts no value or `full`");
-            }
-            "--emit-c" => emit_c = true,
-            "--emit-js" => emit_js = true,
-            "--emit-text" => emit_text_f = true,
-            "--emit-dense" => emit_dense_f = true,
-            "--to-text" => {
-                emit_text_f = true;
-                convert = true;
-            }
-            "--to-dense" => {
-                emit_dense_f = true;
-                convert = true;
-            }
-            "--policy" => {
-                i += 1;
-                policy = Some(args.get(i).unwrap_or_else(|| user_err!("driver", None, "--policy needs a name (e.g. pure, data, web, build)")).clone());
-            }
-            "--sandbox" => {
-                i += 1;
-                sandbox_files.push(args.get(i).unwrap_or_else(|| user_err!("driver", None, "--sandbox needs a config file path")).clone());
-            }
-            "--workspace" => {
-                i += 1;
-                workspace_roots.push(args.get(i).unwrap_or_else(|| user_err!("driver", None, "--workspace needs a directory path")).clone());
-            }
-            "--allow" => {
-                i += 1;
-                let a = args.get(i).unwrap_or_else(|| user_err!("driver", None, "--allow needs a capability list (e.g. proc or fs.read,proc)")).clone();
-                for c in a.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                    if !allow_caps.contains(&c.to_string()) {
-                        allow_caps.push(c.to_string());
-                    }
-                }
-            }
-            "-e" | "--eval" => {
-                i += 1;
-                eval_src = Some(args.get(i).unwrap_or_else(|| user_err!("driver", None, "-e/--eval needs inline source")).clone());
-            }
-            "--caps" => show_caps = true,
-            "--device" => {
-                i += 1;
-                let d = args.get(i).unwrap_or_else(|| user_err!("driver", None, "--device needs a spec: cpu, auto, or vk<N> (e.g. vk0)")).clone();
-                let ok = d == "cpu" || d == "auto"
-                    || (d.starts_with("vk") && d[2..].chars().all(|c| c.is_ascii_digit()) && d.len() > 2)
-                    || (d.starts_with("vulkan") && d[6..].chars().all(|c| c.is_ascii_digit()) && d.len() > 6);
-                if !ok {
-                    user_err!("driver", None, "unknown device '{}' — use cpu, auto, or vk<N> (e.g. vk0)", d);
-                }
-                device = Some(d);
-            }
-            "-h" | "--help" => {
-                eprintln!("usage: nk [directory]                   compile+run directory (auto-discovers)");
-                eprintln!("       nk input.n... ['inline source'|-]        compile+run (cached in TMPDIR)");
-                eprintln!("       nk -e 'source' [input.n...]             compile+run explicit inline source (main TU)");
-                eprintln!("       nk -c input.n... [-o output] [--emit-c|--emit-js|--emit-text|--emit-dense]");
-                eprintln!("       nk --to-text prog.nd | --to-dense prog.n   convert encodings (writes prog.n/.nd)");
-                eprintln!("       nk -s | --skill                    print agent SKILL.md template");
-                eprintln!("");
-                eprintln!("  packages (SPEC.md \"Packages\"):");
-                eprintln!("       nk install [gh:owner/repo[@ref] | https://… | path:dir]   fetch + approve + pin");
-                eprintln!("              [--grant fs.read,proc]                              tool bins: grant capabilities at install");
-                eprintln!("       nk install DIR [--locked] [--refresh SRC] [--yes]         reconcile .nk/lock (libs, deps, .nk/tools)");
-                eprintln!("       nk run NAME [--policy P] args…                            run an installed tool under a ceiling");
-                eprintln!("       nk tools list | rm NAME                                    manage installed tool bins");
-                eprintln!("       nk pkg gc | keygen | pub SEED | sign SEED                  store GC; ed25519 publisher signing");
-                eprintln!("       use lib1 \"gh:owner/repo@ref\" allow fs.read                 in source: alias + grants (SPEC \"Packages\")");
-                eprintln!("");
-                eprintln!("  compiler diagnostics:");
-                eprintln!("       --compiler-backtrace[=full]  show a Rust compiler backtrace on panic");
-                eprintln!("       --diag=json                  print compile errors as one JSON line on stderr");
-                eprintln!("");
-                eprintln!("  runtime flags (baked into compiled binary):");
-                eprintln!("       --gc-threshold N   GC collection threshold in bytes (default: 1MB)");
-                eprintln!("       --gc-off            disable garbage collector entirely");
-                eprintln!("       --mt                force multi-threaded allocator (use mutex even if single-threaded)");
-                eprintln!("       --debug, -D         enable crash dump (stack trace + local/shared var dump on runtime errors)");
-                eprintln!("       --profile             per-label cost-center table on exit (calls, ns, pct of total; native target)");
-                eprintln!("       --coverage            per-label hit table on exit (uncovered labels marked; native target)");
-                eprintln!("       --                  pass remaining args to the program");
-                eprintln!("");
-                eprintln!("  sandbox flags (see SPEC.md — Sandboxing and capabilities):");
-                eprintln!("       --policy NAME       select a capability policy baked into this build (nks: pure|data|web|build)");
-                eprintln!("       --sandbox FILE      tighten capabilities with a .ufs config (repeatable, tighten-only)");
-                eprintln!("       --workspace DIR     add/intersect a filesystem workspace root (repeatable)");
-                eprintln!("       --allow CAPS        grant capabilities for this invocation, e.g. --allow proc or --allow fs.read,proc");
-                eprintln!("                           (overrides a policy deny; a --sandbox config still tightens over it)");
-                eprintln!("       --caps              print this build's effective capabilities and exit");
-                eprintln!("");
-                eprintln!("  compute flags:");
-                eprintln!("       --device SPEC       cpu | auto | vk<N> (default auto: use the Vulkan device with most free VRAM)");
-                eprintln!("                           --device cpu disables GPU offloading entirely");
-                return;
-            }
-            "-s" | "--skill" => {
-                print!("{}", skill_template());
-                return;
-            }
-            s if s.starts_with('-') && s.is_ascii() && s != "-" => user_err!("driver", None, "unknown option {}", s),
-            s => inputs.push(s.to_string()),
+    if args.get(1).map(|s| s.as_str()) == Some("uruk") {
+        crate::uruk::cmd_uruk(&args[2..]);
+        return;
+    }
+    let cli = match crate::cli::parse(&args[1..]) {
+        Ok(crate::cli::Action::Compile(c)) => c,
+        Ok(crate::cli::Action::Help) => {
+            eprint!("{}", crate::cli::USAGE);
+            return;
         }
-        i += 1;
-    }
+        Ok(crate::cli::Action::Skill) => {
+            print!("{}", skill_template());
+            return;
+        }
+        Ok(crate::cli::Action::Ext(name)) => {
+            match crate::ext::command(name.as_deref()) {
+                Ok(text) => print!("{}", text),
+                Err(d) => crate::diag::fail(d),
+            }
+            return;
+        }
+        Err(d) => crate::diag::fail(d),
+    };
+    // the parsed command line, under the names the rest of this function uses
+    use crate::cli::Emit;
+    let crate::cli::Cli {
+        mut inputs, eval_first, output, emit, convert, compile_only, run_args, runtime, gen: gen_flags, sandbox, show_caps, device,
+        dump_ir,
+    } = cli;
+    let (emit_c, emit_js, emit_text_f, emit_dense_f) =
+        (emit == Emit::C, emit == Emit::Js, emit == Emit::Text, emit == Emit::Dense);
+    let (gc_threshold, gc_off, force_mt) = (runtime.gc_threshold, runtime.gc_off, runtime.force_mt);
+    let (debug, profile, coverage) = (gen_flags.debug, gen_flags.profile, gen_flags.coverage);
+    let crate::cli::SandboxFlags { policy, sandbox_files, workspace_roots, allow_caps } = sandbox;
     // Directory mode: bare `nk` or `nk somedir/` discovers files automatically.
-    // (--caps never requires a program to be present.)
-    // -e/--eval inserts the explicit inline source as the FIRST input (the
-    // main TU) with no file-existence probing; positional inputs behind it
-    // must be real files.
-    let mut eval_first = false;
-    if let Some(src) = eval_src {
-        inputs.insert(0, src);
-        eval_first = true;
-    }
+    // (--caps never requires a program to be present.) `-e/--eval` source is
+    // already the first input (cli.rs) and is never probed against the
+    // filesystem; positional inputs behind it must be real files.
     let init_flags: Vec<bool>;
     if inputs.is_empty() && !show_caps {
         let (files, flags) = discover_directory(".");
@@ -714,7 +405,7 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     // Non-final inputs must be files; the final input may also be inline
     // source or "-" (stdin).
     let mut structs: StructMap = HashMap::new();
-    let mut tus: Vec<Parsed> = Vec::new();
+    let mut tus: Vec<Program> = Vec::new();
     let mut mods: Vec<String> = Vec::new();
     let mut emit_toks: Vec<(u32, Tok)> = Vec::new();
     // schemed use sites (packages), collected across all input TUs
@@ -822,6 +513,17 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
         }
     }
     let mut init_flags = init_flags;
+    // extensions load before the paths split: compiling needs their ops in
+    // the registry, encoding conversion needs their words to stay words
+    let mut exts = crate::ext::Extensions::default();
+    for (_, _, uses, canon_base) in &units {
+        for u in uses {
+            exts.load(u, canon_base.as_deref()).unwrap_or_else(|d| crate::diag::fail(d));
+        }
+    }
+    // every extension op is a registry row from here on: the parser reads
+    // its flags, the passes and backends its stack effect and capability
+    exts.install();
     if emitting {
         for (_, toks, _, _) in &units {
             emit_toks.extend(toks.iter().cloned());
@@ -833,8 +535,14 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
             let base_path = canon_base.as_deref();
             let mut manifest_toks = Vec::new();
             for u in uses {
-                let msrc = find_manifest(u, base_path)
-                    .unwrap_or_else(|| user_err!("driver", None, "USE \"{}\": no mods/{}.ufm found (searched near input, CWD/mods, ~/.nk/mods, NKMODPATH)", u, u));
+                // `use "x"` loads an extension (x.nkext), a binding manifest
+                // (mods/x.ufm), or both
+                let msrc = find_manifest(u, base_path).unwrap_or_else(|| {
+                    if exts.index_of(u).is_some() {
+                        return String::new();
+                    }
+                    user_err!("driver", None, "USE \"{}\": no mods/{}.ufm and no extension {}.nkext found (searched near input, CWD, ~/.nk, NKMODPATH / extensions, NKEXTPATH)", u, u, u)
+                });
                 hash_src.push_str(&msrc);
                 let mut mt = lex_source(&msrc);
                 // manifest imports are exempt from ffi.import gating: loading the
@@ -848,7 +556,7 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
             }
             let mut toks = toks.clone();
             manifest_toks.append(&mut toks);
-            let parsed = parse(manifest_toks, &mut structs, &caps);
+            let parsed = parse_with_ext(manifest_toks, &mut structs, &caps, Some(&exts), &exts.used(uses));
             tus.push(parsed);
             mods.push(defmod.clone());
         }
@@ -863,8 +571,23 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
             }
         }
     }
+    for e in &exts.list {
+        hash_src.push_str(&format!("ext {} {}\n", e.name, e.path.display()));
+        hash_src.push_str(&e.text);
+        // fragments and assets arrive from files next to the manifest: the
+        // program changes when they do, so the key covers their contents
+        hash_src.push_str(&e.c);
+        hash_src.push_str(&e.js);
+        for (name, bytes) in &e.assets {
+            hash_src.push_str(name);
+            hash_src.push('\u{1}');
+            hash_src.push_str(&String::from_utf8_lossy(bytes));
+        }
+    }
     if emitting {
-        let toks = resolve_implicit_loads(&emit_toks);
+        let all_used: Vec<String> = units.iter().flat_map(|(_, _, uses, _)| uses.iter().cloned()).collect();
+        let tu = exts.used(&all_used);
+        let toks = resolve_implicit_loads_with(&emit_toks, &|w| exts.lookup(&tu, w).is_some());
         let s = if emit_text_f { emit_text(&toks) } else { emit_dense(&toks) };
         let derived = if convert && output.is_none() {
             if inputs.len() != 1 {
@@ -891,24 +614,36 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     if std::env::var("NK_DEBUG_PARSE").is_ok() {
         for (i, t) in tus.iter().enumerate() { eprintln!("[tu{}] ins={}", i, t.ins.len()); }
     }
-    let mut parsed = merge_tus(tus, mods, &init_flags);
-    if std::env::var("NK_DEBUG_PARSE").is_ok() { eprintln!("[merged] ins={}", parsed.ins.len()); }
-    // v16 methods: bare migrated tokens are selector+send pairs; with no
-    // user override for the selector they specialize back to the direct
-    // helper call (identical machine code to pre-campaign). Runs BEFORE
-    // the arity checker so the pair's transient stack effect is elided.
-    crate::parse::specialize_builtin_sends(&mut parsed);
-    // extra use aliases for the same package content: twin every mangled
-    // label and qualified struct under the second name
-    for lp in &loaded_pkgs {
-        if !lp.extra_aliases.is_empty() {
-            crate::pkg::register_extra_aliases(&mut parsed, &mut structs, &lp.alias, &lp.extra_aliases);
+    // one pipeline definition (front::compile): merge, send specialization,
+    // alias twins, arity, strictness — in that order
+    let twins: Vec<crate::front::AliasTwins> = loaded_pkgs
+        .iter()
+        .filter(|lp| !lp.extra_aliases.is_empty())
+        .map(|lp| crate::front::AliasTwins { alias: &lp.alias, extras: &lp.extra_aliases })
+        .collect();
+    // `--dump-ir[=after=<pass>]`: the front end's regression oracle — print
+    // the program's image after the wanted pass(es) and stop
+    let mut ir_dump = String::new();
+    // a pass reports a user error by returning it; failing with it here
+    // presents it exactly as the boundary below always has
+    let parsed = crate::front::compile_traced(tus, mods, &init_flags, &twins, &mut structs, |pass, p| {
+        if dump_ir.as_deref().map_or(false, |want| want == "all" || want == pass) {
+            // The uruk plan pass is a no-op for a program with no uruk op:
+            // its section would only repeat `strict`'s image and churn the
+            // IR snapshot corpus. A program that used uruk prints its plan.
+            if pass == "uruk" && p.uruk.is_none() {
+                return;
+            }
+            ir_dump.push_str(&format!("; == after {pass} ==\n"));
+            ir_dump.push_str(&p.dump());
         }
+    })
+    .unwrap_or_else(|d| crate::diag::fail(d));
+    if dump_ir.is_some() {
+        print!("{}", ir_dump);
+        return;
     }
-    check_label_arity(&parsed);
-    // v14.1 strictness: propagate strict/loose taints, reject implicit
-    // coercion of strict values, and erase the markers (purely static)
-    check_strictness(&mut parsed);
+    if std::env::var("NK_DEBUG_PARSE").is_ok() { eprintln!("[merged] ins={}", parsed.ins.len()); }
     // ---- automatic GPU offloading (no opt-in): compile the static shader
     // library (plus any fused weave-task kernels) and embed it when a Vulkan
     // toolchain is present, the device mode is not cpu, and the program has
@@ -921,19 +656,21 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     // v13.2 elementwise region fusion: works on CPU always, GPU when enabled
     let region_kernels = compute::analyze_regions(&parsed);
     let relevant = compute::program_gpu_relevant(&parsed) || !task_kernels.is_empty() || !region_kernels.is_empty();
+    // the fused kernels are a value handed to codegen — task kernels only
+    // when the GPU path is enabled (their fused dispatch is GPU-only)
+    let mut gpu_plan = compute::GpuPlan { tasks: Vec::new(), regions: region_kernels };
     if relevant {
         let mut extras: Vec<(String, String)> = task_kernels.iter().map(|k| (k.name.clone(), k.glsl.clone())).collect();
-        extras.extend(region_kernels.iter().map(|k| (k.name.clone(), k.glsl.clone())));
+        extras.extend(gpu_plan.regions.iter().map(|k| (k.name.clone(), k.glsl.clone())).collect::<Vec<_>>());
         if let Some((prefix, links)) = compute::gpu_enablement(&device_mode, &extras) {
-            compute::register_task_kernels(task_kernels.clone());
+            gpu_plan.tasks = task_kernels;
             gpu_links = links;
             hash_src.push_str(&prefix);
             gpu_prefix = Some(prefix);
         }
     }
-    // regions fuse on CPU regardless of GPU availability (gen guards the GPU
-    // try in #ifdef NK_GPU); kidx only matters when the prefix defined it
-    compute::register_region_kernels(region_kernels);
+    // (regions fuse on CPU regardless of GPU availability: gen guards the
+    // GPU try in #ifdef NK_GPU)
     // bake runtime config into the generated binary
     let required: Vec<(String, Vec<String>)> = loaded_pkgs
         .iter()
@@ -954,7 +691,7 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     if force_mt {
         config_lines.push_str("  atomic_store(&uf_gc_mt,1);\n");
     }
-    let mut csrc = gen(&parsed, &structs, debug, profile, coverage, &config_lines);
+    let mut csrc = gen(&parsed, &structs, &GenOptions { debug, profile, coverage }, &gpu_plan, &config_lines, &exts.c_text());
     if let Some(prefix) = gpu_prefix {
         csrc = format!("{}{}", prefix, csrc);
     }
@@ -963,7 +700,12 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
     let mut links: Vec<String> = vec!["-lpthread".to_string(), "-lm".to_string()];
     links.extend(gpu_links);
     for u in &parsed.uses {
-        links.push(format!("-l{}", u));
+        if exts.index_of(u).is_none() {
+            links.push(format!("-l{}", u));
+        }
+    }
+    for e in &exts.list {
+        links.extend(e.links.iter().map(|l| format!("-l{}", l)));
     }
     if emit_c {
         let csrc = format!("// link: cc <this-file>.c {}\n{}", links.join(" "), csrc);
@@ -978,7 +720,7 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
         return;
     }
     if emit_js {
-        let js = crate::gen_js::gen_js(&parsed, &structs);
+        let js = crate::gen_js::gen_js(&parsed, &structs, &exts);
         match &output {
             Some(o) => {
                 let path = format!("{}.js", o);
@@ -993,49 +735,39 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
         let out = output.unwrap_or_else(|| "a.out".to_string());
         let tmpc = format!("{}.ufc.c", out);
         fs::write(&tmpc, &csrc).unwrap_or_else(|e| user_err!("driver", None, "cannot write {}: {}", tmpc, e));
-        let mut cc_args: Vec<String> = if debug { vec!["-O0".into(), "-g".into()] } else { vec!["-O3".into()] };
-        cc_args.extend(["-w".into(), "-o".into(), out, tmpc.clone()]);
-        let status = Command::new("cc")
-            .args(&cc_args)
-            .args(&links)
-            .status()
-            .unwrap_or_else(|e| user_err!("driver", None, "failed to run cc: {}", e));
-        if !status.success() {
-            eprintln!("cc failed; C source kept at {}", tmpc);
-            std::process::exit(1);
+        if let Err(e) = crate::cc::compile(std::path::Path::new(&tmpc), std::path::Path::new(&out), &links, debug) {
+            match e {
+                crate::cc::CcError::Spawn(m) => user_err!("driver", None, "failed to run cc: {}", m),
+                crate::cc::CcError::Failed => {
+                    eprintln!("nk: cc failed; C source kept at {}", tmpc);
+                    std::process::exit(1);
+                }
+            }
         }
         let _ = fs::remove_file(&tmpc);
         return;
     }
-    // Default mode: compile to a cached binary in the OS temp dir and run it.
+    // Default mode: compile to a cached binary (per-user, private, bounded:
+    // see cache.rs) and run it.
     // Cache key = FNV-1a of all TU sources + manifests + compiler version + links.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in hash_src.as_bytes().iter().chain(env!("CARGO_PKG_VERSION").as_bytes()).chain(links.join(" ").as_bytes()) {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    let dir = env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string());
-    let cdir = std::path::Path::new(&dir).join("nk-cache");
-    fs::create_dir_all(&cdir).unwrap_or_else(|e| user_err!("driver", None, "cannot create {}: {}", cdir.display(), e));
-    let bin = cdir.join(format!("{:016x}", h));
-    let bins = bin.to_string_lossy().to_string();
-    if !bin.exists() {
-        let tmpc = cdir.join(format!("{:016x}.c", h));
-        fs::write(&tmpc, &csrc).unwrap_or_else(|e| user_err!("driver", None, "cannot write {}: {}", tmpc.display(), e));
-        let mut cc_args: Vec<String> = if debug { vec!["-O0".into(), "-g".into()] } else { vec!["-O3".into()] };
-        cc_args.extend(["-w".into(), "-o".into(), bins.clone()]);
-        cc_args.push(tmpc.to_string_lossy().to_string());
-        let status = Command::new("cc")
-            .args(&cc_args)
-            .args(&links)
-            .status()
-            .unwrap_or_else(|e| user_err!("driver", None, "failed to run cc: {}", e));
-        if !status.success() {
-            eprintln!("uf: cc failed; C kept at {}", tmpc.display());
-            std::process::exit(1);
+    let cache = crate::cache::Cache::open().unwrap_or_else(|m| user_err!("driver", None, "{}", m));
+    let bins = match cache.lookup(h) {
+        crate::cache::Lookup::Hit(bin) => bin,
+        crate::cache::Lookup::Refused(bin) => {
+            // something is there that this user did not safely compile (a
+            // planted link or a foreign file): drop it and rebuild — the
+            // directory is ours
+            let _ = fs::remove_file(&bin);
+            build_cached(&cache, h, &csrc, &links, debug)
         }
-        let _ = fs::remove_file(&tmpc);
-    }
+        crate::cache::Lookup::Miss => build_cached(&cache, h, &csrc, &links, debug),
+    };
+    cache.evict_excess(h);
     let mut program = Command::new(&bins);
     program.args(&run_args);
     if let Some(original) = ORIGINAL_RUST_BACKTRACE.get() {
@@ -1049,12 +781,12 @@ fn run_inner(args: Vec<String>, baked_sb: &str, bin_is_nks: bool) {
         }
     }
     let status = program.status()
-        .unwrap_or_else(|e| user_err!("driver", None, "failed to run {}: {}", bins, e));
+        .unwrap_or_else(|e| user_err!("driver", None, "failed to run {}: {}", bins.display(), e));
     #[cfg(unix)]
     if status.code().is_none() {
         use std::os::unix::process::ExitStatusExt;
         eprintln!(
-            "uf: program killed by signal {} (possible runtime crash)",
+            "nk: program killed by signal {} (possible runtime crash)",
             status.signal().unwrap_or(0)
         );
     }

@@ -107,22 +107,30 @@ int num_digits(int v) {
    with no file arguments — GNU pads to a minimum width of 7 (the input
    size is unknowable in advance). The older single-file tests/wc.c
    encoded that floor; this wc_print computes only the digit-count width,
-   so the `wc [stdin]` gate is red until the floor is restored (pass a
-   min-width or stdin-mode flag in from wc_main's nfiles==0 path). */
-int wc_print(int nl, int nw, int nb, int maxline, int flags, char* name, int print_name) {
+   so the floor is restored via the min_width parameter (7 for stdin,
+   digit-count width otherwise). */
+int wc_print(int nl, int nw, int nb, int maxline, int flags, char* name, int print_name, int min_width) {
   int has_l = (flags & 1) != 0;
   int has_w = (flags & 2) != 0;
   int has_c = (flags & 4) != 0;
   int has_m = (flags & 8) != 0;
   int has_L = (flags & 16) != 0;
   int width = 1;
+  int ncounts = 0;
   int d;
 
+  if (flags == 0) { ncounts = 3; }
+  if (has_l) { ncounts = ncounts + 1; }
+  if (has_w) { ncounts = ncounts + 1; }
+  if (has_c) { ncounts = ncounts + 1; }
+  if (has_m) { ncounts = ncounts + 1; }
+  if (has_L) { ncounts = ncounts + 1; }
   if (flags == 0) {
     /* Compute width for all values when printing all three. */
     d = num_digits(nl); if (d > width) width = d;
     d = num_digits(nw); if (d > width) width = d;
     d = num_digits(nb); if (d > width) width = d;
+    if (ncounts > 1) { if (width == 1) { width = min_width; } }
     printf("%*d %*d %*d", width, nl, width, nw, width, nb);
     if (print_name) { printf(" "); printf("%s", name); }
     printf("\n");
@@ -136,6 +144,7 @@ int wc_print(int nl, int nw, int nb, int maxline, int flags, char* name, int pri
   if (has_m) { d = num_digits(nb); if (d > width) width = d; }
   if (has_L) { d = num_digits(maxline); if (d > width) width = d; }
 
+  if (ncounts > 1) { if (width == 1) { width = min_width; } }
   if (has_l) printf("%*d", width, nl);
   if (has_w) printf("%*d", width, nw);
   if (has_c) printf("%*d", width, nb);

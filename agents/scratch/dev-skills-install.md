@@ -1,210 +1,131 @@
 # Dev Skills installation record
 
 - **Source:** https://github.com/curvedinf/dev-skills, revision `main`,
-  commit `a740ada51ce258f9907535776e8749b16fa14681` (updated 2026-11-07;
-  prior installs: `d1754529343d4c7bc8fb6de40565e80757f0dbaa`,
-  `eec75da909fc954cd970cc3921859f9884a66a84`).
-- **Scope:** project-wide (user option 1), destination
-  `agents/skills/<passive|activated|triggered>/<name>/` at the Nmerkar root,
-  branch `probe`.
-- **License:** MIT (Copyright (c) 2026 Chase); copied to
-  `agents/skills/LICENSE`.
+  commit `541480b5557351ee8945bea847b29d99e6354baf` (synced 2026-12-19).
+  Prior pins: a740ada (2026-11-07), d175452 (2026-10-14), eec75da
+  (2026-10-12, first install). Per-sync diffs live in Git history
+  (fb7057c, 9923596, a418d61, and the commit carrying this record).
+- **Scope:** project-wide (the user's explicit choice at each
+  installation); destination
+  `agents/skills/<passive|activated|triggered>/<name>/` at the Nmerkar root.
+- **License:** MIT; `agents/skills/LICENSE` is upstream `LICENSE` verbatim
+  (the copyright line follows upstream: `curvedinf` since 2026-10-14).
+- **Self-improvement: enabled** — the user's explicit first-install opt-in,
+  re-confirmed 2026-12-19; upstream's own declaration is never inherited.
 
-## Destination mapping
+## Current state (verified 2026-12-19)
 
-- 20 skill folders (11 activated + 6 passive + 3 triggered) copied verbatim
-  from source `skills/` to `agents/skills/` (SKILL.md, `agents/openai.yaml`
-  adapters, `references/` where present). `agents/skills/` is byte-identical
-  to upstream `skills/` except: upstream `skills/.gitkeep` not copied, local
-  extra `LICENSE`.
-- Source `AGENTS.md` guidance merged into the Nmerkar `AGENTS.md` "Dev Skills"
-  section: category definitions, request-term routing table (links rewritten
-  `skills/...` → `agents/skills/...`), authoring conventions, scratch policy,
-  self-improvement/metaskill wiring, reference libraries. The source
-  "Installation" and "Skill selection" sections were not imported verbatim —
-  installation lives in this record, and selection is the routing table.
-- Excluded: upstream `.git`, upstream `agents/scratch/` (source's own scratch
-  history, timers, and security policy), `docs/skill-research.md`, upstream
-  `README.md`.
-- `agents/scratch/` Git-versioned with `index.md`; `/agents/tmp/` in the root
-  `.gitignore`.
+- 22 skills (12 activated + 6 passive + 4 triggered), each with `SKILL.md`
+  and an `agents/openai.yaml` adapter, plus `references/` and `scripts/`
+  where present. Byte-identical to upstream `skills/` except the local
+  divergences below; upstream `skills/.gitkeep` is not copied.
+- Adapters: activated `policy.allow_implicit_invocation: false`; passive and
+  triggered `true`.
+- The host does not auto-register `agents/skills/`; skills are reached
+  through the explicit links in `AGENTS.md`, which loads in a new session —
+  a session opened before an update keeps the old instructions (reload).
+- `AGENTS.md` "Dev Skills": category definitions, 22-row routing table,
+  authoring conventions, scratch policy, context-paging opt-in, context
+  compaction, pre-commit security gate, self-improvement, reference
+  libraries. Links are rewritten `skills/…` → `agents/skills/…`. Upstream's
+  "Installation" and "Skill selection" prose is not imported (installation =
+  this record; selection = the routing table).
+- Wiring: `agents/scratch/` is Git-versioned with `index.md` and holds
+  `timers.json` (`maintain-scratch`, 7 days; upstream completion
+  history never imported); `security-policy.md` as a strict baseline (no
+  upstream disclosure permissions imported); `/agents/tmp/`,
+  `/agents/context-paging/`, and `__pycache__/` in `.gitignore`.
+- Context paging: subscribed (registry `harness: generic`;
+  `cp_subscribed.py` exits 0), so the opt-in's gate 1 holds. Capture is not
+  live in every harness: `context.db` holds messages from 2026-11-12 to
+  2026-11-15 only, and the OpenCode session of 2026-12-19 was not captured —
+  `cp_search.py` cannot recover sessions the hooks do not see.
 
-## Update 2026-10-12: f2f50ba → eec75da
+## AGENTS.md prose is a condensed adaptation
 
-- Added: activated `design-time-triggered-skill` (with
-  `references/timer-contract.md`); new `triggered/` category holding
-  `maintain-scratch`, `security-hygiene-check`, and `refine-skill` (moved
-  from `passive/`, which no longer contains it).
-- Modified: design-skill, install-dev-skills, polish-docs,
-  documentation-style, git-discipline, scratch-space, refine-skill.
-- AGENTS.md "Dev Skills" section only: pinned commit f2f50ba → eec75da;
-  triggered category added to the intro sentence and path pattern; three
-  routing-table rows added (security-hygiene-check, design-time-triggered-
-  skill, maintain-scratch) at upstream's positions; refine-skill links
-  repointed `passive/` → `triggered/` in the table, Authoring conventions,
-  and Self-improvement. No other AGENTS.md sections touched;
-  "Self-improvement: enabled." unchanged.
-- Local divergence vs f2f50ba before this update was exactly one: the
-  install-dev-skills step-1 fallback sentence from the first install (see
-  Corrections applied). Upstream eec75da replaces that step with equivalent,
-  stronger language ("Ask through an interactive question tool or a normal
-  reply. **Stop here until the user answers.**"), so the local file was
-  overwritten with upstream verbatim — the correction is resolved upstream,
-  not preserved as a divergence. No other local files diverged.
-- Deliberately not wired (task scope limited AGENTS.md to the pinned commit
-  and routing table): upstream's triggered-skill host wiring — the
-  fresh-session `maintain-scratch` check with `agents/scratch/timers.json`,
-  and the pre-commit `security-hygiene-check` gate with
-  `agents/scratch/security-policy.md`. Both require paragraphs in AGENTS.md
-  sections outside "Dev Skills" (Scratch space / a new gate section). The
-  routing table exposes both skills by request terms; adopting the wiring is
-  a separate decision for the repo owner. `timers.json` was not created.
+The Dev Skills prose is reworded and hard-wrapped, not verbatim upstream;
+its substance matches upstream through 541480b. Upstream clauses
+deliberately absent: the skill-authoring format rules (frontmatter fields,
+category analogies, adapter semantics), the four Skill-selection groupings,
+"Marketing remains evidence-driven, without exaggeration", the scratch
+retention preamble ("Retain only resumption state …", "completed tasks
+usually need no note", "Read-only task scope still applies"), "never
+force-add" for `agents/tmp/`, "Explicit refinement requests still apply",
+and the timer-completion sentences. The skill bodies carry all of these.
+Decide per clause whether to import one; their absence is not a merge gap.
 
-## Update 2026-10-14: eec75da → d175452
+## Local divergences to preserve (reconcile on each sync)
 
-- Scope: project-wide (user: "reinstall dev-skills to this project" —
-  explicit option 1). Upstream `main` resolved to
-  `d1754529343d4c7bc8fb6de40565e80757f0dbaa` (2026-10-14).
-- Upstream theme: trigger conditions move into triggered skills'
-  `description` frontmatter (fire without reading the body); complex
-  conditions use "encompassing initial conditions + ' and extra
-  conditions.'" with the full list inside the skill.
-- Updated from upstream (complete folders): design-skill,
-  design-time-triggered-skill, maintain-scratch, refine-skill,
-  security-hygiene-check (the last three gained full trigger-condition
-  descriptions; refine-skill's Event section became an explicit condition
-  list; the two authoring skills gained the description-state rule).
-- Preserved local customization: coordinate-work keeps the local
-  baseline-freeze sentence (see Conflicts, 2026-10-12 entry) — upstream
-  d175452's copy is unchanged from eec75da, so no merge was needed;
-  divergence remains exactly that one sentence. All other 14 skills are
-  byte-identical to upstream.
-- AGENTS.md "Dev Skills" section merged: pinned commit updated; the
-  triggered-description rule added to the category definitions; authoring
-  conventions gained the consolidation bullet, "obvious advice," and the
-  behavioral-evaluation clause; Scratch space gained the fresh-session
-  startup paragraph and the no-changelog retention rule; Self-improvement
-  reworded to the coalesced per-activity pass (blocked/interrupted uses
-  included; rereading is not a new event; `disabled.` disables edits, not
-  the read requirement); Reference libraries gained the Hermes
-  authoring-procedure link and the no-star-counts sentence. Routing table
-  unchanged (same 20 rows). "Self-improvement: enabled." preserved (user's
-  explicit first-install opt-in; upstream's declaration not inherited).
-- Wiring completed this install (the 2026-10-12 install deferred it as a
-  repo-owner decision; the current installer skill mandates it, and the
-  user's reinstall request executes that skill): `agents/scratch/timers.json`
-  initialized per the shared timer contract (maintain-scratch, 7-day
-  default, null completion — due at the next fresh-session context load);
-  `agents/scratch/security-policy.md` created as a strict baseline (no
-  standing disclosures approved; every finding requires explicit
-  disposition). No upstream disclosure permissions imported.
-- Verification: 20 skills, frontmatter intact (name/description/category
-  match directories), all AGENTS.md routing links resolve, updated skills'
-  cross-links resolve (`../../activated/design-time-triggered-skill/
-  references/timer-contract.md`, `../../passive/scratch-space/SKILL.md`).
-  Host does not auto-register `agents/skills/`; guidance loads via AGENTS.md
-  in a fresh session — this session's context still shows the pre-update
-  section.
-- Upstream clone fetched to the ignored `agents/tmp/` and removed after
-  copy.
+Upstream through 541480b leaves these passages untouched; each file differs
+from upstream by exactly one sentence.
 
-## Update 2026-11-07: d175452 → a740ada
-
-- Scope: project-wide (update of the standing installation; scope inherited,
-  user request "Update dev-skills"). Upstream `main` resolved to
-  `a740ada51ce258f9907535776e8749b16fa14681` (2026-11-07).
-- Upstream theme: context recovery. New activated `context-paging` (exact
-  context in a per-project SQLite store, ~24 one-operation scripts, harness
-  wiring reference for kimi code CLI) and new triggered
-  `context-compaction-procedure` (read once per session; when compaction
-  occurs with paging enabled, author a minimal search-oriented statement that
-  replaces harness compaction instructions).
-- Added (complete folders): `activated/context-paging` (SKILL.md, openai.yaml,
-  references/kimi-hooks.md, scripts/), `triggered/context-compaction-procedure`
-  (SKILL.md, openai.yaml). Upstream bytecode (`__pycache__/*.pyc`, untracked
-  there) not copied. Updated from upstream: install-dev-skills (gains the
-  project-wide mandate to insert and execute the context-paging harness
-  opt-in section; local copy had matched d175452 verbatim, so taken verbatim).
-- Local divergences preserved (upstream touched neither): coordinate-work
-  baseline-freeze sentence; diagnose-and-repair corpus-scan sentence (task-end
-  refinement, commit 2dc045f — previously unrecorded, now listed under
-  Conflicts). All other skills byte-identical to upstream. Inventory now
-  22 skills (12 activated + 6 passive + 4 triggered).
-- AGENTS.md "Dev Skills" merged: pin d175452 → a740ada; two routing rows
-  added at upstream positions (context-paging, context-compaction-procedure);
-  three new subsections between Scratch space and Self-improvement:
-  "Context paging opt-in" (script path adapted to `agents/skills/...`),
-  "Context compaction" (fresh-session read of context-compaction-procedure),
-  and "Pre-commit security gate" — the last completes wiring the 2026-10-14
-  install recorded as done but never written into AGENTS.md (only
-  `agents/scratch/security-policy.md` existed); text unchanged upstream since
-  its introduction. "Self-improvement: enabled." preserved (explicit prior
-  opt-in; upstream's not inherited).
-- .gitignore: `/agents/context-paging/` and `__pycache__/` added to the
-  dev-skills block (running the cp scripts creates bytecode under scripts/).
-- timers.json: upstream's own completion history not imported; the
-  maintain-scratch entry is preserved and stamped this session (timer was 24
-  days due; pass reviewed all four records, found nothing to compact).
-- Context-paging opt-in executed during installation per the updated
-  installer: gate 1 `cp_subscribed.py` → not subscribed (rc 1); gate 2 no
-  `agents/tmp/context-paging.json`. Gate 3 asked at end of the install
-  session as a normal reply (auto-permission mode forbids the question
-  tool). User answered yes with the harness plugin already installed
-  (registry shows it active for three other local projects), so only
-  `cp_subscribe.py` was run: schema created at
-  `agents/context-paging/context.db` (gitignored), registry entry written,
-  `cp_subscribed.py` re-verified exit 0 (2026-11-07). Harness capture is
-  active for this project from the next hook event.
-- Verification: `py_compile` over all scripts OK; copied trees byte-identical
-  to upstream a740ada; every `agents/skills/...` link in AGENTS.md resolves;
-  new skills' frontmatter matches directories/category; adapters carry the
-  correct implicit-invocation flags (activated false, triggered true).
-  Upstream clone fetched to ignored `agents/tmp/` and removed after copy.
-  Current session still holds pre-update instructions; reload required.
-
-## Adaptations
-
-- Cross-skill relative links (`../../triggered/...`, `../../passive/...`,
-  `../...`, `references/...`) resolve unchanged: the `<category>/<name>/`
-  layout is preserved. All 20 frontmatter blocks checked (name, description,
-  metadata.category matching the directory); activated adapters carry
-  `policy.allow_implicit_invocation: false`, passive and triggered `true`.
-- Installed skills are discovered via the explicit links in `AGENTS.md`; the
-  host does not auto-register project `agents/skills/` as invokable skills.
-  `AGENTS.md` changes load into a new session's context; the current session
-  keeps the pre-update text until reload.
+- `activated/install-dev-skills` step 4 — the installation record is
+  current state: replace superseded state instead of appending a per-sync
+  narrative. Evidence: the syncs of 2026-10-12, 10-14, and 11-07 each
+  appended a narrative while the record's header went stale (20 skills
+  listed, 22 installed).
+- `activated/coordinate-work` step 3 — identity-verification baselines come
+  from a frozen source snapshot under concurrent edits. Evidence: a
+  byte-identity check was contaminated by a parallel contributor's edit to a
+  shared artifact during SPEC/compiler work (2026-10-12).
+- `activated/diagnose-and-repair` step 4 — a static corpus scan does not
+  establish value-level claims (which operand types reach a changed path);
+  behavioral gates do. Evidence: emitted-C/target representation gaps
+  surfaced only at execution during the v15.1 string-arithmetic work
+  (commit 2dc045f).
+- `passive/testing-doctrine` "Selection and evidence" — a negative
+  expectation names the failure class (diagnostic, exit code, message).
+  Evidence: the parity suite's `neg_cycle.n` gate ("must be rejected")
+  passed while the compiler panicked with exit 101 on a legal weave, hiding
+  the defect (2026-12-20).
+- `passive/evidence-discipline` — a differential check gets its positive
+  control (the same candidate on both sides) before its differences are
+  read. Evidence: three old-vs-new comparisons in the 2026-12 refactor
+  reported every case different because of the harness itself (a relative
+  binary path after `cd`, uninterpreted `\n` in generated inputs, a stale
+  binary), each first read as a regression.
+- `passive/testing-doctrine` "Selection and evidence" — a new or changed
+  check is seen failing once before its pass counts, and a disagreement
+  between a check and its expectation is settled by instrumenting, not by
+  moving the expectation. Evidence: the Uruk host gates (2026-12-20) — four
+  checks passed without exercising what they named (a memory soak whose
+  `curl` posted to the pages and fetched the action, a store check issued
+  after the server had stopped, a match against an empty pattern, a fixture
+  op comparing the stack after its own push), and expectations were moved
+  to a regressed output once: the renderer's event attribute lost a bracket
+  level, two HTTP suites were "fixed" to match it and went green, and every
+  page's bindings stayed inert until a browser suite ran the page.
+- `passive/evidence-discipline` — a filter over a check's output gets a
+  known-positive too. Evidence: a line-range filter over compiler
+  diagnostics keyed on the file-name field and reported none for 69
+  (2026-12-20).
 
 ## Conflicts
 
 - testing-doctrine's cadence/nightly/release assumptions vs. Nmerkar's
-  "Testing" section (manual gates, no automated test runner): resolved by
-  precedence — the repository's own sections win, as stated in the "Dev
-  Skills" section intro.
+  "Testing" section (manual gates): repository sections win, as the "Dev
+  Skills" intro states.
 - git-discipline's publication defaults vs. the standing rule that
   Git-mutating commands require explicit user authorization: user/harness
-  policy wins; no edit made. eec75da adds a pre-commit security-hygiene-check
-  step inside git-discipline; it is subject to the same precedence.
-- Upstream declares `Self-improvement: enabled.`; not inherited. Nmerkar's
-  declaration came from the user's explicit opt-in during the first install
-  and is unchanged by updates.
-- Local refinement (2026-10-12, task-end self-improvement): coordinate-work
-  step 3 gained one sentence — identity-verification baselines must come from
-  a frozen source snapshot under concurrent edits. Evidence: a byte-identity
-  check was contaminated by a parallel contributor's edit to a shared
-  artifact during SPEC/compiler work. Reconcile on the next upstream sync.
-- Local refinement (2026-10-12, task-end self-improvement, commit 2dc045f):
-  diagnose-and-repair step 4 gained one sentence — a static corpus scan does
-  not establish value-level claims (which operand types reach a changed
-  path); behavioral gates do. Evidence: emitted-C/target representation gaps
-  surfaced only at execution during the v15.1 string-arithmetic work.
-  Reconcile on the next upstream sync.
+  policy wins. Its pre-commit security-hygiene step is subject to the same
+  precedence.
+- Upstream declares `Self-improvement: enabled.` in its own AGENTS.md; the
+  local declaration comes from the user only.
 
-## Corrections applied
+## Sync procedure
 
-- First install added a fallback to install-dev-skills step 1 ("If the host
-  blocks the question tool, ask in plain text and end the turn while
-  waiting.") after a user correction under auto-permission mode. Superseded
-  upstream in eec75da ("Required opening: ask, then wait"); the local copy
-  now matches upstream verbatim. Reinstall merges should still compare local
-  files against the pinned revision before overwriting, per install-dev-skills
-  step 2.
+1. Clone upstream into ignored `agents/tmp/`; resolve the commit; read
+   `git diff <pinned>..<tip>`.
+2. Before overwriting, diff the local tree against the pinned revision's
+   `skills/` — the expected differences are exactly the three sentences
+   above, `.gitkeep`, and `LICENSE`. Inspect any other same-name collision
+   first.
+3. Copy complete changed skill folders (never upstream `.git`,
+   `agents/scratch/`, `docs/`, `README.md`, `.github/`); refresh `LICENSE`.
+4. Merge the `AGENTS.md` delta into "Dev Skills" and the subsections the
+   installer mandates, adapting links; update the pinned commit.
+5. Execute the context-paging opt-in gates and the `maintain-scratch` check.
+6. Verify: inventory equals upstream per category; frontmatter `name` and
+   `metadata.category` match the directory; adapter flags; relative links
+   resolve; `python3 -m py_compile` over every script; `cp_subscribed.py`.
+   Remove the clone. Report the reload requirement.

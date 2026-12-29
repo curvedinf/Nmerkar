@@ -1,0 +1,5 @@
+; urukplan/bad_model — a field type the host does not take (store.c:
+; "dict { field type … } of scalars (int, str, float, bool)").
+use "uruk"
+"Note" { "text" "string" } model
+ret serve

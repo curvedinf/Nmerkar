@@ -1,0 +1,53 @@
+; t39_framekey.n — frame sizes are keyed by each call body's pc in the
+; final program. The scope pass folds a shared read-modify-write (`cnt++`)
+; into one atomic op and drops the Nops it leaves behind, which shifts every
+; later label. Frame sizes used to stay keyed by the pre-shift pcs, so a body
+; after the first dropped Nop looked its frame up under a pc that was no
+; longer a label and got 0:
+;   - its calls pushed the callee's frame past 0 caller slots, so the
+;     callee's local aliased the caller's (wrap printed inner's 7 instead of
+;     its own 6);
+;   - a spawned body was given a zero-sized frame for the slots it owns.
+; The same shift moved every other pc stored in the program: a weave task's
+; entry, so a weave after the fold entered its tasks at the wrong
+; instruction (the JavaScript target died; natively the GPU fusion was
+; lost).
+; Run: nk comp/tests/t39_framekey.n
+; Expected: 6, 6, "cnt: 1", then 10, 10, then 42.
+0 cnt!
+cnt++
+5 'wrap print
+"cnt: " print cnt print
+w spawn ch!
+ch dequeue print
+weave
+  total:
+    ret 20 22 add
+run
+print
+ret
+wrap: n!
+  0 b!
+  n 1 add b!
+  1 'inner consume
+  b print
+  b
+  ret
+inner: k!
+  0 c!
+  7 c!
+  k
+  ret
+w:
+  0 a!
+  10 a!
+  0 z!
+  2 'leaf consume
+  a print
+  a
+  ret
+leaf: k!
+  0 q!
+  9 q!
+  k
+  ret

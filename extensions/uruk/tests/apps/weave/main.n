@@ -1,0 +1,219 @@
+; weave — saved Weave values as `on`/`job` targets (Nmerkar-Uruk.md, "What
+; the scheduler knows" and "From one call to a durable weave"): multi-step
+; dependency execution, terminal result projection, fanout, registered
+; read-only worker operations for `read`, and the action-write/ledger
+; two-phase commit ("Worker calls, schedules and writes": the host commits
+; the change and its job together, a rollback discards both).
+; weave.sh runs this with URUK_POOLS=default:2 so the proofread branches
+; can run together; URUK_DB selects the SQLite ledger.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+; shared state (pool workers on other threads read and bump these)
+0 tries!
+0 counted!
+0 s0!
+0 proofdue!
+
+; ---- read-only worker operations, registered before `ret serve` ----
+; a worker owns the resources for the operations registered in its pool
+; (here: plain counting); `read` invokes one with the input as its argument
+spellcount: text!
+  ret text "a" split length 1 sub
+gramcount: text!
+  ret text "b" split length 1 sub
+wdouble: n!
+  ret n 2 mul
+"spelling" spellcount worker
+"grammar" gramcount worker
+"double" wdouble worker
+
+; ---- the proposal's proofread weave: source → (spelling ∥ grammar) → total ----
+weave
+  source:
+    now proofdue!
+    proofwait slowstep while
+    ret input
+  spelling: source!
+    ret source "spelling" read
+  grammar: source!
+    ret source "grammar" read
+  total: spelling! grammar!
+    ret spelling grammar add
+save proofread!
+
+; ---- fanout: one worker call per element of the input's list ----
+weave
+  pages:
+    ret input
+  4 reports: pages!
+    ret pages "double" read
+save batch!
+
+; ---- two terminals: no single result to publish ----
+weave
+  one:
+    ret input 1 add
+  two:
+    ret input 2 add
+save splitw!
+
+; ---- a flaky middle step with a dependent: bounded retries carry the graph ----
+weave
+  src:
+    ret input
+  flaky: src!
+    tries++ consume
+    tries 2 gt check
+    ret src 10 add
+  fout: flaky!
+    ret flaky 1 add
+save flakyweave!
+
+; ---- a slow two-step chain: recovery must feed step 2 from the ledger ----
+slowdue: ret now s0 1500000000 add lt
+proofwait: ret now proofdue 300000000 add lt
+slowstep: ret
+weave
+  cstep1:
+    ret input
+  cstep2: cstep1!
+    now s0!
+    slowdue slowstep while
+    ret cstep1 5 add
+save chain!
+
+; ---- the action's follow-up weave: staged with the write, runs on commit ----
+weave
+  isrc:
+    ret input
+  idone: isrc!
+    counted++ consume
+    ret counted
+save indexweave!
+
+"/" home public page
+"/proof" proofpage page
+"/api/proof" proofjob api
+"/api/batch" batchjob api
+"/api/split" splitjob api
+"/split" splitpage page
+"/api/chain" chainjob api
+"/api/flaky" flakyjob api
+"/api/spell/:t" spelln api
+"/api/badop" badop api
+"/api/note/:id" notetext api
+"/api/counted" countedcount api
+"/notes/:id" editor page
+"/plain/:id" plainpage page
+ret serve
+
+; ---- handlers ----
+home:
+  "<h1>Weave jobs</h1><p><a href='/proof'>proof</a></p>"
+  ret html
+
+; a page with the weave's pending binding (the proposal's editor flow)
+proofpage:
+  "aabb aabb" proofread "default" on job issues! show
+  "
+    <h1>Proof</h1>
+    <output pending='Checking…' error='Check failed'>Issues · {issues}</output>
+  "
+  ret html
+
+; submit the weave and wait for the projected terminal result
+proofjob:
+  "aabb aabb" proofread "default" on job t!
+  t result r! show
+  t events evs! show
+  consume
+  ret
+
+; fanout: the terminal result is the list of per-element results
+batchjob:
+  [1 2 3 4] batch "default" on job t!
+  t result r! show
+  t events evs! show
+  consume
+  ret
+
+; several terminals: `result` yields the dictionary keyed by terminal name
+splitjob:
+  10 splitw "default" on job t!
+  t result r! show
+  ret
+
+; publishing a several-terminal weave needs an explicit projection: this
+; page shows the ticket itself, which must fail (the handler dies, the
+; message names the terminals)
+splitpage:
+  10 splitw "default" on job both! show
+  "<p>both</p>"
+  ret html
+
+; submit the slow chain; the events carry the job id for polling
+chainjob:
+  37 chain "default" on job t!
+  t status st! show
+  t events evs! show
+  ret
+
+; the flaky graph: the middle step dies twice, the retry carries it
+flakyjob:
+  5 flakyweave "default" on job t!
+  t result r! show
+  t events evs! show
+  ret
+
+; a read-only worker operation straight from a handler
+spelln: t!
+  t "spelling" read n! show
+  ret
+
+; an unknown operation name fails closed
+badop:
+  5 "nope" read r! show
+  ret
+
+notetext: id!
+  id "Note.text" read text! show
+  ret
+
+countedcount:
+  counted counted! show
+  ret
+
+; the editor: the text binding, a pending weave check of it, and a save
+; that commits the write and its indexing weave together
+editor: id!
+  id "Note.text" read text! show
+  updateText action
+  text proofread "default" on job issues! show
+  "
+    <h1>Note</h1>
+    <form onSubmit={updateText}>
+      <label>
+        Note
+        <textarea name='draft'>{text}</textarea>
+      </label>
+
+      <button>Save</button>
+    </form>
+    <output pending='Checking…' error='Check failed'>Issues · {issues}</output>
+  "
+  ret html
+
+updateText: id! draft!
+  id "Note.text" draft write
+  1 indexweave "default" on job consume
+  ret
+
+; the editor minus the pending check: the page the no-ledger test uses (a
+; handler that never touches the jobs ledger still renders and exposes the
+; action, so the write's fate is observable without the ledger)
+plainpage: id!
+  id "Note.text" read text! show
+  updateText action
+  "<p>{text}</p>"
+  ret html

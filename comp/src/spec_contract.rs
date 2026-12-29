@@ -34,7 +34,7 @@ fn table_shape_and_retirement() {
     assert_eq!(retired_in_place, Vec::<usize>::new(), "no op may be retired in place");
     let live = live_indices();
     assert_eq!(live.len(), 199, "live-op count");
-    // 25 "~NN" retired slots, all glyph-less (18 through v15; v15.1 retired
+    // 23 "~NN" retired slots, all glyph-less (18 through v15; v15.1 retired
     // the eight scalar_/array_ arithmetic aliases, slots 128..=135; slot 41
     // was retired with ADDR and revived in v16 as `apply`; slot 1 was dup,
     // revived in v16.2 as `walk` — every live op now has a dense glyph)

@@ -1,0 +1,37 @@
+; uruk — native HTTP applications, durable work and live HTML in Nmerkar.
+; The design is Nmerkar-Uruk.md, next to this file; the op reference is its
+; "Operation reference". The host is split across the C files below, in
+; compile order (each may use everything before it, and the runtime).
+; The durable-job ledger is SQLite: `link sqlite3` puts -lsqlite3 on the
+; build (URUK_DB selects the file; jobs.c opens it on first use).
+link sqlite3
+op model 2 0 usage "name schema → | register a persistent model: typed fields, an integer key, a revision; an owner field keeps rows to that principal"
+op page 2 0 usage "route handler → | register a GET handler that returns HTML (the route's :name segments are its parameters)"
+op public 1 1 usage "handler → handler | the next page or api registration allows anonymous reads"
+op me 0 1 usage "→ {id name} | the authenticated principal; null in an anonymous request"
+op api 2 0 usage "route handler → | register a GET handler whose shown values are its JSON object"
+op serve 0 1 usage "→ status | start the host (URUK_ADDR, URUK_PORT) and return at shutdown"
+op read 2 1 usage "input opname → value | an authorized model field (input: the record id) or a registered worker operation"
+op worker 2 0 usage "name callable → | register a read-only worker operation under its name (before ret serve)"
+op write 3 0 usage "id field value → | validate the change and stage it in the action's transaction"
+op show 1 0 push-source-name usage "named value → | publish the binding in this component; a ticket publishes its result and status (pending until the job is done)"
+op action 1 0 usage "handler → | expose the label to the browser as an authenticated POST action"
+op html 1 1 usage "markup → page | render the template with the shown values"
+op on 2 1 usage "callable pool → target | bind the label to the named worker pool; execution starts at submission (job) — the target is a value, so `apply` on it is not the core FNAPPLY"
+op job 2 1 usage "args target → ticket | submit a durable run with the frozen args (a list spreads over the label's parameters); the ticket is a map {__uruk_job: id}"
+op input 0 1 usage "→ value | inside a worker step: the frozen argument the job was submitted with"
+op every 2 0 usage "target interval → | register recurring work (interval: 500ms, 15m, 2h …), one job per intended firing time"
+op status 1 1 usage "ticket → str | the job's state: queued, running, done, failed or cancelled"
+op result 1 1 usage "ticket → value | wait (URUK_JOB_WAIT_MS) for the job's result; a failed or cancelled job dies contained"
+op events 1 1 usage "ticket → list | the job's event history, oldest first: {id at job event detail}"
+op cancel 1 1 usage "ticket → str | request cancellation: a queued job stops now, a running one stops after its current attempt"
+asset client client.js
+c core.c
+c store.c
+c jobs.c
+c weave.c
+c durable.c
+c http.c
+c page.c
+c template.c
+c labels.c

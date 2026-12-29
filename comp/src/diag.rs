@@ -95,6 +95,15 @@ macro_rules! user_err {
     };
 }
 
+/// The `Diagnostic` [`user_err!`] fails with, as a value — for the front-end
+/// passes, which return their errors instead of panicking.
+#[macro_export]
+macro_rules! user_diag {
+    ($stage:expr, $line:expr, $($arg:tt)+) => {
+        $crate::diag::Diagnostic::user($stage, $line, format!($($arg)+))
+    };
+}
+
 /// Catch a compile error and return its `Diagnostic` payload (test-only).
 /// The panic hook is silenced for the duration — the hook swap is
 /// process-global, so callers serialize on one lock.

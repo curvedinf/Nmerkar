@@ -1,0 +1,44 @@
+; urukplan/good — the build-plan gate's clean fixture: the editor shape of
+; Nmerkar-Uruk.md ("A note editor in main.n"), with the spelling the build
+; can see end to end — a model, a captured route, a shown binding, an
+; exposed action bound by a form, a helper label the template calls, and a
+; JSON endpoint with the same shown values.
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+"/notes/:id" editor page
+"/api/notes/:id" noteInfo api
+"/" home public page
+ret serve
+
+editor: id!
+  id "Note.text" read text! show
+  updateText action
+  "
+    <h1>Note</h1>
+    <form onSubmit={updateText}>
+      <label>
+        Note
+        <textarea name='draft'>{text}</textarea>
+      </label>
+      <button>Save</button>
+      <button onClick={updateText('')}>Clear</button>
+    </form>
+    <p>{isClear(text) ? 'empty' : 'full'}</p>
+  "
+  ret html
+
+isClear: n!
+  ret n strict 0 structural_equal bool cast
+
+updateText: id! draft!
+  ret id "Note.text" draft write
+
+noteInfo: id!
+  id "Note.text" read content! show
+  content length bytes! show
+  ret
+
+home:
+  "<h1>Notes</h1><p><a href='/notes/1'>Open your note</a></p>"
+  ret html

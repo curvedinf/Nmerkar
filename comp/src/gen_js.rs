@@ -24,39 +24,10 @@ use crate::js_prelude::JS_PRELUDE;
 use crate::user_err;
 use std::collections::{HashMap, HashSet};
 
-// Ops with a runtime implementation in js_prelude.rs (the RT export list).
-// Anything not listed is rejected at codegen time.
-const JS_OPS: &[&str] = &[
-    "op_add", "op_sub", "op_mul", "op_and", "op_or", "op_xor", "op_shl", "op_shr", "op_bnot",
-    "op_inc", "op_dec", "op_pow", "op_sqrt", "op_div", "op_rem", "op_lt", "op_gt", "op_lte",
-    "op_gte", "op_eq", "op_seq", "op_sne", "op_not", "op_orelse", "op_drop", "op_cast",
-    "op_dcast", "op_dbg", "op_check", "op_timer", "op_memstats", "op_typeof", "op_len", "op_list", "op_dict", "op_get", "op_getq", "op_set",
-    "op_del", "op_has", "op_keys", "op_cat", "op_slice", "op_push", "op_lpop", "op_range",
-    "op_glob", "op_split", "op_join", "op_find", "op_repl", "op_trim", "op_up", "op_down",
-    "op_starts", "op_ends", "op_atoi", "op_atof", "op_itoa", "op_ftoa", "op_match",
-    "op_replace", "op_rsplit", "op_iter", "op_next", "op_collect", "op_imap", "op_ifilter",
-    "op_sort", "op_sortkeys", "op_topn", "op_rangefold", "op_filter", "op_some", "op_every",
-    "op_unique", "op_flat", "op_json", "op_unjson", "op_print", "op_fmt",
-    "op_arr", "op_tensor", "op_vget", "op_vset", "op_vsum", "op_vfold",
-    "op_vemax", "op_vemin", "op_veq", "op_vlt", "op_vgt", "op_vge", "op_vle",
-    "op_vand", "op_vor", "op_vnot", "op_vcount", "op_vgather",
-    "op_vmean", "op_vmin", "op_vmax", "op_vmap", "op_vargsort",
-    "op_vsearchsorted", "op_vwhere", "op_transpose",
-    "op_malloc", "op_free", "op_buf", "op_bufcopy", "op_loadx", "op_storex",
-    "op_chan", "op_enq", "op_deq", "op_close", "op_atom", "op_aget", "op_aset",
-    "op_aadd", "op_cas", "op_spawn", "op_apply", "op_call", "op_weave_run", "op_wchk",
-    "op_addto", "op_agg", "op_argi", "op_argv", "op_badd", "op_bfs",
-    "op_bloom", "op_btest", "op_chunk", "op_dfs", "op_exec", "op_faddto",
-    "op_fatof", "op_fatoi", "op_fbyte", "op_feach", "op_femit", "op_ffold",
-    "op_fget", "op_finc", "op_fmatch", "op_fsget", "op_fsplit", "op_gc",
-    "op_group", "op_hasargs", "op_mmap", "op_now", "op_obj", "op_retry",
-    "op_sh", "op_shp", "op_slurp", "op_spit", "op_walk", "op_time", "op_timef",
-    "op_try", "op_wfind", "op_clone", "op_sizeof", "op_shutdown",
-    "op_scan", "op_cap", "op_caps",
-];
-
+// Ops with a runtime implementation in js_prelude.rs live in the registry
+// (`ops::OpDef::js`); anything without a row is rejected at codegen time.
 fn is_js_op(h: &str) -> bool {
-    JS_OPS.contains(&h)
+    crate::ops::by_helper(h).map_or(false, |d| d.js)
 }
 
 // f64 -> JS literal. Rust's debug of +/-inf is "inf"/"-inf"; JS spells them
@@ -74,69 +45,18 @@ fn float_to_js(f: f64) -> String {
 }
 
 struct Ctx {
-    ins_body: Vec<usize>,
     targets: HashSet<usize>, // every label pc
     discard: HashSet<usize>, // continuation-body labels (ret value dropped)
     weave_order: HashMap<usize, Vec<usize>>, // weave ins pc -> topo task order
 }
 
-const SB_DIE_FALLBACK: &str = "missing label parameter at runtime \u{2014} null-fill was removed";
-
-// The runtime die text for a guarded param pop at instruction pc (mirrors
-// gen.rs sb_die_expr, unwrapped: the message string, not a die("...") call).
-fn sb_die_text(p: &Parsed, pc: usize) -> String {
-    let off = match p.param_pcs.get(&pc) {
-        Some(o) => *o,
-        None => return SB_DIE_FALLBACK.to_string(),
-    };
-    let mut best_lpc = None;
-    for (&lpc, _) in &p.label_params {
-        if lpc <= pc && best_lpc.map_or(true, |b: usize| lpc > b) {
-            best_lpc = Some(lpc);
-        }
-    }
-    let (lpc, params) = match (best_lpc, best_lpc.and_then(|l| p.label_params.get(&l))) {
-        (Some(l), Some(prs)) => (l, prs),
-        _ => return SB_DIE_FALLBACK.to_string(),
-    };
-    // v16.1 receiver-first methods emit [params[0], params[1..].rev()] —
-    // guard offset to declared index differs from the ordinary full-reverse
-    // order (position 0 = receiver, position k>=1 binds params[arity-k]).
-    let is_method = p
-        .methods
-        .iter()
-        .any(|(_, _, l)| p.labels.get(l).map_or(false, |&m| m == lpc));
-    let idx = if is_method {
-        if off + 1 >= params.len() {
-            0
-        } else {
-            off + 1
-        }
-    } else {
-        off
-    };
-    let name = match params.get(idx) {
-        Some(Param::Local(n)) | Some(Param::Global(n)) => n.clone(),
-        Some(Param::Discard) => "_!".to_string(),
-        None => return SB_DIE_FALLBACK.to_string(),
-    };
-    let label = match p.labels.iter().find(|(_, &v)| v == lpc) {
-        Some((k, _)) => k.clone(),
-        None => return SB_DIE_FALLBACK.to_string(),
-    };
-    format!(
-        "label '{}': missing parameter '{}' ({} parameter(s) declared, fewer present at runtime \u{2014} null-fill was removed; check the call/callback leaves {} value(s) below the invocation)",
-        label, name, params.len(), params.len()
-    )
-}
-
 // Guarded consume-pop for SetV / LocalSetI / op_drop param binds. `off` is
-// the param_pcs entry (arity-1-k); the guard is the caller's saved stack
+// the record's `param_guard` (arity-1-k); the guard is the caller's saved stack
 // pointer (fr.drain) plus the offset of the remaining slots. With `store`,
 // the popped value is written to that frame slot (local params -> rt.L,
 // global params -> the shared cell in rt.G, mirroring C's uf_sh_set);
 // `_!` binds discard.
-fn guard_pop(o: &mut String, x: usize, off: usize, p: &Parsed, store: Option<&str>) {
+fn guard_pop(o: &mut String, x: usize, off: usize, p: &Program, store: Option<&str>) {
     let base = if off > 0 {
         format!("fr.drain+{}", off)
     } else {
@@ -150,46 +70,22 @@ fn guard_pop(o: &mut String, x: usize, off: usize, p: &Parsed, store: Option<&st
         "if(st.length>{}&&st.length>0){{{};}}else{{RT.die(rt,\"{}\");}}\n",
         base,
         r,
-        sb_die_text(p, x)
+        crate::front::arity::guard_die_text(p, x)
     ));
 }
 
-fn resolve_label(p: &Parsed, name: &str) -> usize {
+fn resolve_label(p: &Program, name: &str) -> usize {
     *p.labels
         .get(name)
         .unwrap_or_else(|| user_err!("gen_js", None, "undefined label {}", name))
 }
 
-// Find the ListStart/DictStart index that pairs with the literal at `i`.
-// The C target keeps a LIFO `lit_starts` stack (gen.rs); here we rescan
-// backward instead — starts are `(`, lits are `)`. Nested literals are
-// balanced, so a lit seen while scanning back closes an opener further back
-// and is counted, while the first start at depth 0 is the match.
-fn find_lit_start(p: &Parsed, i: usize, seg_start: usize) -> usize {
-    let mut depth = 0;
-    let mut j = i;
-    while j > seg_start {
-        j -= 1;
-        match &p.ins[j] {
-            Ins::ListLit | Ins::DictLit => depth += 1,
-            Ins::ListStart | Ins::DictStart => {
-                if depth == 0 {
-                    return j;
-                }
-                depth -= 1;
-            }
-            _ => {}
-        }
-    }
-    panic!("list/dict literal at pc {} has no matching start in segment from pc {}", i, seg_start)
-}
-
 // Emit one instruction at index x of the segment starting at seg_start.
-fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
+fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Program, ctx: &Ctx) {
     // mark the instruction in flight: die() formats its source line (the
     // __SITES table mirrors the C uf_sites)
     o.push_str(&format!("rt.site={};\n", i));
-    match &p.ins[i] {
+    match &p.ins[i].op {
         Ins::PushI(v) => {
             o.push_str(&format!("iv.push(RT.I({}n));\n", v));
         }
@@ -204,9 +100,9 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             // addresses never reach the data stack. Buffer them quietly; the
             // While/For arm pops them from the buffer (which it then
             // discards, vdiscard) so stray buffered values are killed too.
-            let quiet = matches!(p.ins.get(i + 1), Some(Ins::While | Ins::For))
-                || (matches!(p.ins.get(i + 1), Some(Ins::PushAddr(_)))
-                    && matches!(p.ins.get(i + 2), Some(Ins::While)));
+            let quiet = matches!(p.op(i + 1), Some(Ins::While | Ins::For))
+                || (matches!(p.op(i + 1), Some(Ins::PushAddr(_)))
+                    && matches!(p.op(i + 2), Some(Ins::While)));
             if quiet {
                 o.push_str(&format!("iv.push(__NKAD[{}]);\n", resolve_label(p, l)));
             } else {
@@ -216,12 +112,12 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
         }
         Ins::Simple(h) => {
             if !is_js_op(h) {
-                user_err!("gen_js", Some(p.ins_lines[i]), "{}: not supported by the JavaScript target", h);
+                user_err!("gen_js", Some(p.ins[i].line), "{}: not supported by the JavaScript target", h);
             }
             // op_drop with a declared `_!` parameter: guarded consume-pop, no
             // flush (the C target continues before the vflush)
             if *h == "op_drop" {
-                if let Some(off) = p.param_pcs.get(&i).copied() {
+                if let Some(off) = p.ins[i].param_guard {
                     guard_pop(o, i, off, p, None);
                     return;
                 }
@@ -276,7 +172,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             o.push_str(&format!(
                 "var _fb{0}=RT.forBounds(rt,_ccell{0});var _c{0}=_fb{0}.n;var _fh{0}=_fb{0}.h;st.length=_sp0{0}-1;\n",
                 i
-            ));;;
+            ));
             o.push_str(&format!(
                 "var _f{}=rt.lsp;rt.lsp++;if(rt.lsp>=64)RT.die(rt,\"loops nested too deep\");\n",
                 i
@@ -301,7 +197,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             // (mirror of the C target's inline dispatch), find (key, hash)
             // in __NKMT, and call through the same frame protocol as Call
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
-            let caller_n = p.local_counts.get(&ctx.ins_body[i]).copied().unwrap_or(0);
+            let caller_n = p.frame_size(p.ins[i].body);
             o.push_str(&format!(
                 "var _mid=st.pop();var _rc=st.pop();var _tk=RT.sendKey(_rc);var _es=(__NKMT[_mid.v.toString()])||null;var _mf=null;var _ar=1;if(_es){{for(var _qi=0;_qi<_es.length;_qi++)if(_es[_qi][0]===_tk){{_mf=_es[_qi][2];_ar=_es[_qi][1];break;}}}}if(_mf){{st.push(_rc);var _lb{0}=rt.lb;rt.lb+={1};await _mf(rt,{{drain:st.length>_ar?st.length-_ar:0,base:rt.lb}});rt.lb=_lb{0};}}else{{st.push(_rc);if(!await __NKSB(_mid.v.toString(),rt))RT.die(rt,\"SEND: no method for this value's type (type key \"+_tk+\")\");}}\n",
                 i, caller_n
@@ -310,10 +206,10 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
         Ins::Call(l) => {
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             let t = resolve_label(p, l);
-            let arity = p.label_params.get(&t).map(|v| v.len()).unwrap_or(0);
+            let arity = p.param_count(t);
             // the callee frame is pushed past the CALLER's live slots (its
             // body's local count), not by the callee's own count
-            let caller_n = p.local_counts.get(&ctx.ins_body[i]).copied().unwrap_or(0);
+            let caller_n = p.frame_size(p.ins[i].body);
             o.push_str(&format!("var _lb{}=rt.lb;rt.lb+={};\n", i, caller_n));
             o.push_str(&format!(
                 "await F_{}(rt,{{drain:st.length>{}?st.length-{}:0,base:rt.lb}});\n",
@@ -392,7 +288,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             ));
         }
         Ins::SetV(v) => {
-            if let Some(off) = p.param_pcs.get(&i).copied() {
+            if let Some(off) = p.ins[i].param_guard {
                 guard_pop(
                     o,
                     i,
@@ -438,7 +334,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             unreachable!("RMW placeholders are expanded by the parse scope pass")
         }
         Ins::LocalSetI(id) => {
-            if let Some(off) = p.param_pcs.get(&i).copied() {
+            if let Some(off) = p.ins[i].param_guard {
                 guard_pop(
                     o,
                     i,
@@ -472,10 +368,6 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
                 name.replace('"', "\\\"")
             ));
         }
-        Ins::Send => {
-            o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
-            o.push_str("RT.die(rt,\"methods (send): not supported by the JavaScript target\");\n");
-        }
         Ins::Sys(_) => {
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             o.push_str("RT.die(rt,\"syscalls: not supported by the JavaScript target\");\n");
@@ -488,7 +380,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             o.push_str(&format!("var _ls{}=st.length;\n", i));
         }
         Ins::ListLit => {
-            let ls = find_lit_start(p, i, seg_start);
+            let ls = p.ins[i].lit_start.expect("list literal without its start");
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             o.push_str(&format!(
                 "var _lt{}=RT.L(st.splice(_ls{}));iv.push(_lt{});\n",
@@ -496,7 +388,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             ));
         }
         Ins::DictLit => {
-            let ls = find_lit_start(p, i, seg_start);
+            let ls = p.ins[i].lit_start.expect("dict literal without its start");
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             o.push_str(&format!(
                 "var _dv{}=st.splice(_ls{});if(_dv{}.length%2)RT.die(rt,\"dict literal: element count must be even\");\n",
@@ -510,12 +402,8 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
         Ins::If => {
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             let if_arity = if i > seg_start {
-                match &p.ins[i - 1] {
-                    Ins::PushAddr(l) => p
-                        .label_params
-                        .get(&resolve_label(p, l))
-                        .map(|v| v.len())
-                        .unwrap_or(0),
+                match &p.ins[i - 1].op {
+                    Ins::PushAddr(l) => p.param_count(resolve_label(p, l)),
                     _ => 0,
                 }
             } else {
@@ -527,7 +415,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             let mut tail = false;
             let mut j = i + 1;
             while j < p.ins.len() {
-                match &p.ins[j] {
+                match &p.ins[j].op {
                     Ins::Flush
                     | Ins::PushI(_)
                     | Ins::PushF(_)
@@ -550,7 +438,7 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
                 ));
             } else {
                 o.push_str(&format!(
-                    "var _b{0}=RT.pop(rt,\"\");var _c{0}=RT.pop(rt,\"\");if(_c{0}.t===\"a\"){{await _c{0}.v(rt,{{drain:st.length,base:fr.base,noreturn:1}});_c{0}=RT.pop(rt,\"\");}}if(RT.truthy(_c{0}))await _b{0}.v(rt,{{drain:st.length>{1}?st.length-{1}:0,base:fr.base}});\n",
+                    "var _b{0}=RT.pop(rt,\"\");var _c{0}=RT.pop(rt,\"\");if(_c{0}.t===\"a\"){{await _c{0}.v(rt,{{drain:st.length,base:fr.base,noreturn:1}});_c{0}=RT.pop(rt,\"\");}}if(RT.truthy(_c{0})){{await _b{0}.v(rt,{{drain:st.length>{1}?st.length-{1}:0,base:fr.base}});st.pop();}}\n",
                     i, if_arity
                 ));
             }
@@ -558,16 +446,10 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
         Ins::IfElse => {
             o.push_str("if(iv.length)st.push.apply(st,iv.splice(0));\n");
             let (th_ar, el_ar) = if i > seg_start {
-                match (&p.ins[i - 2], &p.ins[i - 1]) {
+                match (&p.ins[i - 2].op, &p.ins[i - 1].op) {
                     (Ins::PushAddr(tl), Ins::PushAddr(el)) => (
-                        p.label_params
-                            .get(&resolve_label(p, tl))
-                            .map(|v| v.len())
-                            .unwrap_or(0),
-                        p.label_params
-                            .get(&resolve_label(p, el))
-                            .map(|v| v.len())
-                            .unwrap_or(0),
+                        p.param_count(resolve_label(p, tl)),
+                        p.param_count(resolve_label(p, el)),
                     ),
                     _ => (0, 0),
                 }
@@ -581,15 +463,19 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
             o.push_str(&format!(
                 "if(_c{0}.t===\"a\"){{await _c{0}.v(rt,{{drain:st.length,base:fr.base,noreturn:1}});_c{0}=RT.pop(rt,\"\");}}if(RT.truthy(_c{0})){{await _th{0}.v(rt,{{drain:st.length>{1}?st.length-{1}:0,base:fr.base}});}}else{{await _el{0}.v(rt,{{drain:st.length>{2}?st.length-{2}:0,base:fr.base}});}}\n",
                 i, th_ar, el_ar
-            ));;
-            // if the if_else is the last ins of its body (the next ins is a
-            // label target) the branches' return values must be returned,
-            // otherwise the value would fall through into the next body
+            ));
+            // A branch is a continuation: its return value is discarded (C:
+            // `c=pop(cx)` after the call) — `if_else` has stack effect
+            // `cond then else →`. The one exception is the tail position: if
+            // the if_else is the last ins of its body (the next ins is a
+            // label target) the branch's return value IS the body's.
             if ctx.targets.contains(&(i + 1)) {
                 o.push_str(&format!(
                     "var _rv{}=(st.length>fr.drain&&st.length>0)?st[st.length-1]:RT.I(0n);st.length=fr.drain;st.push(_rv{});return _rv{};\n",
                     i, i, i
                 ));
+            } else {
+                o.push_str("st.pop();\n");
             }
         }
         Ins::While => {
@@ -662,10 +548,10 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
                     i, k, i, k, i, k, i, k
                 ));
                 o.push_str("rt.L=[];rt.lb=0;st.length=0;iv.length=0;\n");
-                let n_task = ctx
-                    .ins_body
+                let n_task = p.ins
                     .get(t.pc)
-                    .and_then(|&b| p.local_counts.get(&b).copied())
+                    .map(|r| r.body)
+                    .and_then(|b| p.frame_opt(b))
                     .unwrap_or(0);
                 if t.count > 1 {
                     // fanout: inputs[0] is the iterable; run the body once
@@ -726,17 +612,17 @@ fn emit_ins(o: &mut String, i: usize, seg_start: usize, p: &Parsed, ctx: &Ctx) {
 // Emit segment [start, end) as `function F_<start>(rt,fr){...}` plus the
 // fall-through tail (C lays bodies out flat and falls into the next label;
 // JS makes the fall-through an explicit call with the same frame).
-fn emit_segment(o: &mut String, start: usize, end: usize, p: &Parsed, ctx: &Ctx) {
+fn emit_segment(o: &mut String, start: usize, end: usize, p: &Program, ctx: &Ctx) {
     // rt.curN carries this body's local count: prelude ops that invoke
     // callback code cells (fold/filter/...) frame them the same way a Call
     // does — callee base = caller base + caller's local count. The count is
     // keyed by BODY id, not pc: every instruction of the segment belongs to
     // the body of the segment's first instruction (bodies only change at
     // label pcs, and segments start at label pcs).
-    let n = ctx
-        .ins_body
+    let n = p.ins
         .get(start)
-        .and_then(|&b| p.local_counts.get(&b).copied())
+        .map(|r| r.body)
+        .and_then(|b| p.frame_opt(b))
         .unwrap_or(0);
     o.push_str(&format!(
         "async function F_{}(rt,fr){{var st=rt.st,iv=rt.iv;var _cn{}=rt.curN;rt.curN={};rt.reg.gen++;try{{\n",
@@ -747,7 +633,7 @@ fn emit_segment(o: &mut String, start: usize, end: usize, p: &Parsed, ctx: &Ctx)
     }
     // segment tail: terminators already return; a non-terminator falls
     // through into the next segment (or off the end, C `L_n: return;`)
-    match &p.ins[end - 1] {
+    match &p.ins[end - 1].op {
         Ins::Ret | Ins::Goto(_) | Ins::Break | Ins::Cont | Ins::IfElse => {}
         _ => {
             if end < p.ins.len() {
@@ -758,7 +644,127 @@ fn emit_segment(o: &mut String, start: usize, end: usize, p: &Parsed, ctx: &Ctx)
     o.push_str(&format!("}}finally{{rt.curN=_cn{};}}}}\n", start));
 }
 
-pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
+fn client_forbidden_op(h: &str) -> bool {
+    h.starts_with("op_uruk_")
+        || matches!(
+            h,
+            "op_system"
+                | "op_shell"
+                | "op_exec"
+                | "op_spawn"
+                | "op_fork"
+                | "op_ffi_call"
+                | "op_syscall"
+                | "op_open"
+                | "op_fopen"
+                | "op_read_file"
+                | "op_write_file"
+                | "op_list_dir"
+                | "op_remove"
+                | "op_rename"
+                | "op_mkdir"
+                | "op_getcwd"
+                | "op_chdir"
+                | "op_env"
+                | "op_argv"
+                | "op_buffer"
+                | "op_copy_memory"
+        )
+}
+
+fn client_reachable(p: &Program) -> Result<HashSet<usize>, crate::diag::Diagnostic> {
+    let plan = p.uruk.as_ref().ok_or_else(|| {
+        crate::diag::Diagnostic::user("gen_js", None, "client module requires a Uruk build plan".to_string())
+    })?;
+    let actions: HashSet<String> = plan.actions.iter().map(|a| a.name.clone()).collect();
+    let mut roots = HashSet::new();
+    for template in &plan.templates {
+        let markup = &p.strings[template.string];
+        for entry in &plan.labels {
+            if actions.contains(&entry.name) {
+                continue; // actions execute on the server, never in the client module
+            }
+            if markup.contains(&format!("{}(", entry.name)) {
+                roots.insert(entry.pc);
+            }
+        }
+    }
+    let mut labels: Vec<usize> = p.labels.values().copied().collect();
+    labels.sort_unstable();
+    labels.dedup();
+    let mut reachable = HashSet::new();
+    let mut pending: Vec<usize> = roots.into_iter().collect();
+    while let Some(pc) = pending.pop() {
+        if !reachable.insert(pc) {
+            continue;
+        }
+        let end = labels.iter().find(|&&next| next > pc).copied().unwrap_or(p.ins.len());
+        for i in pc..end {
+            let label = p.name_opt(pc).unwrap_or_else(|| format!("pc{}", pc));
+            if p.ins[i].weave.is_some() {
+                return Err(crate::diag::Diagnostic::user(
+                    "gen_js",
+                    Some(p.ins[i].line),
+                    format!("client helper '{}' schedules a Weave", label),
+                ));
+            }
+            match &p.ins[i].op {
+                Ins::Simple(h) if client_forbidden_op(h) => {
+                    return Err(crate::diag::Diagnostic::user(
+                        "gen_js",
+                        Some(p.ins[i].line),
+                        format!("client helper '{}' uses server-only op `{}`", label, h),
+                    ));
+                }
+                Ins::GetV(_) | Ins::SetV(_) | Ins::IncGlobal(_) | Ins::AddGlobal(_) | Ins::AtomicAdd(..) => {
+                    return Err(crate::diag::Diagnostic::user(
+                        "gen_js",
+                        Some(p.ins[i].line),
+                        format!("client helper '{}' reaches shared state", label),
+                    ));
+                }
+                Ins::Call(name) | Ins::PushAddr(name) | Ins::Goto(name) => {
+                    let Some(&target) = p.labels.get(name) else {
+                        return Err(crate::diag::Diagnostic::user(
+                            "gen_js",
+                            Some(p.ins[i].line),
+                            format!("client helper '{}' references unknown label '{}'", label, name),
+                        ));
+                    };
+                    pending.push(target);
+                }
+                Ins::CallExt(_) | Ins::Sys(_) | Ins::Send | Ins::Extern(_) | Ins::Weave(_) => {
+                    return Err(crate::diag::Diagnostic::user(
+                        "gen_js",
+                        Some(p.ins[i].line),
+                        format!("client helper '{}' uses a non-pure call or scheduling operation", label),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(reachable)
+}
+
+pub fn gen_js_client_module(p: &Program, structs: &StructMap, exts: &crate::ext::Extensions) -> String {
+    let reachable = match client_reachable(p) {
+        Ok(rows) => rows,
+        Err(d) => crate::diag::fail(d),
+    };
+    gen_js_inner(p, structs, exts, Some(&reachable))
+}
+
+pub fn gen_js(p: &Program, structs: &StructMap, exts: &crate::ext::Extensions) -> String {
+    gen_js_inner(p, structs, exts, None)
+}
+
+fn gen_js_inner(
+    p: &Program,
+    structs: &StructMap,
+    exts: &crate::ext::Extensions,
+    client: Option<&HashSet<usize>>,
+) -> String {
     // ---- compile-time rejections: constructs with no JS runtime model ----
     if !p.exports.is_empty() {
         user_err!("gen_js", None, "exports: not supported by the JavaScript target");
@@ -771,14 +777,14 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     // PushAddr reference to the label is a loop/if body, so a multi-value ret
     // inside it drops its value instead of building a list
     let mut body_uses: HashMap<String, usize> = HashMap::new();
-    for (i, ins) in p.ins.iter().enumerate() {
+    for (i, ins) in p.ops().enumerate() {
         if let Ins::PushAddr(l) = ins {
             let is_body = matches!(
-                p.ins.get(i + 1),
+                p.op(i + 1),
                 Some(Ins::While) | Some(Ins::For) | Some(Ins::If) | Some(Ins::IfElse)
-            ) || (matches!(p.ins.get(i + 2), Some(Ins::While))
+            ) || (matches!(p.op(i + 2), Some(Ins::While))
                 && i > 0
-                && matches!(&p.ins[i - 1], Ins::PushAddr(_)));
+                && matches!(&p.ins[i - 1].op, Ins::PushAddr(_)));
             if is_body {
                 *body_uses.entry(l.clone()).or_insert(0) += 1;
             }
@@ -786,7 +792,7 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     }
     let mut discard: HashSet<usize> = HashSet::new();
     for (l, uses) in body_uses.iter() {
-        if p.ins.iter().filter(|x| matches!(x, Ins::PushAddr(g) if g == l)).count() == *uses {
+        if p.ops().filter(|x| matches!(x, Ins::PushAddr(g) if g == l)).count() == *uses {
             if let Some(&pc) = p.labels.get(l.as_str()) {
                 discard.insert(pc);
             }
@@ -797,7 +803,7 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     // (Kahn, ties broken by smallest task index); a cycle is a hard error
     // here where the C target simply hangs the DAG
     let mut weave_order: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (wi, ins) in p.ins.iter().enumerate() {
+    for (wi, ins) in p.ops().enumerate() {
         if let Ins::Weave(tasks) = ins {
             let n = tasks.len();
             let mut indeg = vec![0usize; n];
@@ -825,7 +831,7 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
                         }
                     }
                     None => {
-                        user_err!("gen_js", Some(p.ins_lines[wi]), "weave task cycle: not supported by the JavaScript target")
+                        user_err!("gen_js", Some(p.ins[wi].line), "weave task cycle: not supported by the JavaScript target")
                     }
                 }
             }
@@ -833,13 +839,12 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
         }
     }
 
-    let ins_body = crate::parse::compute_ins_body(p);
     let targets: HashSet<usize> = p.labels.values().copied().collect();
 
     // dynamic segment starts: every pc execution can re-enter
     let mut dyns: HashSet<usize> = HashSet::new();
     dyns.insert(0);
-    for ins in &p.ins {
+    for ins in p.ops() {
         match ins {
             Ins::PushAddr(l) | Ins::Call(l) | Ins::Goto(l) => {
                 dyns.insert(resolve_label(p, l));
@@ -867,17 +872,21 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
         dyns.insert(epc);
     }
     let mut dyns: Vec<usize> = dyns.into_iter().collect();
+    if let Some(filter) = client {
+        dyns.extend(filter.iter().copied());
+    }
     dyns.sort();
+    dyns.dedup();
 
     // main's frame size: the entry body's local count (pc 0 when the program
     // has no entry label — C's nk_run sizes the frame from the entry pc)
-    let n_main = ins_body
+    let n_main = p.ins
         .get(entry_pc.unwrap_or(0))
-        .and_then(|&b| p.local_counts.get(&b).copied())
+        .map(|r| r.body)
+        .and_then(|b| p.frame_opt(b))
         .unwrap_or(0);
 
     let ctx = Ctx {
-        ins_body,
         targets,
         discard,
         weave_order,
@@ -885,7 +894,7 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
 
     let mut o = String::new();
     o.push_str("// Nmerkar JavaScript target output.\n");
-    o.push_str(JS_PRELUDE);
+    o.push_str(&crate::ext::js_runtime(JS_PRELUDE, exts));
     // string table
     o.push_str("var __STRS=[");
     for (si, s) in p.strings.iter().enumerate() {
@@ -962,13 +971,20 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
         let mut by_mh: std::collections::HashMap<i64, Vec<(i64, usize, usize)>> = std::collections::HashMap::new();
         for (tk, mh, l) in &p.methods {
             let pc = resolve_label(p, l);
-            let ar = p.label_params.get(&pc).map(|v| v.len()).unwrap_or(1).max(1);
+            let ar = p.param_count(pc).max(1);
             by_mh.entry(*mh).or_default().push((*tk, ar, pc));
         }
+        // selector keys in numeric order: hash-map order must not reach the text
+        let mut mh_order: Vec<i64> = by_mh.keys().copied().collect();
+        mh_order.sort_unstable();
         o.push_str("var __NKMT={");
-        for (mh, v) in &by_mh {
+        for mh in &mh_order {
+            let v = &by_mh[mh];
             o.push_str(&format!("\"{}\":[", mh));
             for (tk, ar, pc) in v {
+                if client.map_or(false, |filter| !filter.contains(pc)) {
+                    continue;
+                }
                 o.push_str(&format!("[{},{},F_{}],", tk, ar, pc));
             }
             o.push_str("],");
@@ -980,17 +996,20 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     // dynamic callback check (mirrors the native UfFn record).
     {
         let mut fnm: HashMap<usize, String> = HashMap::new();
-        for (n, &pc) in &p.labels {
-            fnm.entry(pc).or_insert_with(|| p.label_names.get(&pc).cloned().unwrap_or_else(|| n.clone()));
+        for (n, pc) in crate::gen::labels_in_order(p) {
+            fnm.entry(pc).or_insert_with(|| p.name_opt(pc).unwrap_or_else(|| n.clone()));
         }
         let mut first = true;
         o.push_str("var __NKAD={");
         for &pc in &dyns {
+            if client.map_or(false, |filter| !filter.contains(&pc)) {
+                continue;
+            }
             if !first {
                 o.push(',');
             }
             first = false;
-            let ar = p.label_params.get(&pc).map(|v| v.len()).unwrap_or(0);
+            let ar = p.param_count(pc);
             let nm = fnm.get(&pc).cloned().unwrap_or_else(|| format!("pc{}", pc));
             o.push_str(&format!(
                 "{}:(function(){{var f=function(rt,fr){{return F_{}(rt,fr);}};f.ar={};f.nm=\"{}\";return RT.A(f);}})()",
@@ -1004,9 +1023,9 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     // it as "L<line> [label]"; __SF (multi-TU only) carries the file stems.
     {
         let mut disp: HashMap<usize, String> = HashMap::new();
-        for (n, &pc) in &p.labels {
+        for (n, pc) in crate::gen::labels_in_order(p) {
             disp.entry(pc)
-                .or_insert_with(|| p.label_names.get(&pc).cloned().unwrap_or_else(|| n.clone()));
+                .or_insert_with(|| p.name_opt(pc).unwrap_or_else(|| n.clone()));
         }
         let mut labs: Vec<(usize, String)> = disp.into_iter().collect();
         labs.sort_by_key(|&(pc, _)| pc);
@@ -1018,8 +1037,8 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
                 cur = Some(&labs[li].1);
                 li += 1;
             }
-            let line = p.ins_lines.get(i).copied().unwrap_or(0);
-            let file = p.ins_files.get(i).copied().unwrap_or(0);
+            let line = p.ins.get(i).map_or(0, |r| r.line);
+            let file = p.ins.get(i).map_or(0, |r| r.file);
             let lab = match cur {
                 Some(n) => format!("\"{}\"", n),
                 None => "null".to_string(),
@@ -1038,8 +1057,30 @@ pub fn gen_js(p: &Parsed, structs: &StructMap) -> String {
     // F_0 is always the REAL segment [0, next_dyn): with an entry label its
     // pc may be a plain label (e.g. a v0 body) and __NKAD[0] must reach it.
     for (si, &pc) in dyns.iter().enumerate() {
+        if client.map_or(false, |filter| !filter.contains(&pc)) {
+            continue;
+        }
         let end = dyns.get(si + 1).copied().unwrap_or(p.ins.len());
         emit_segment(&mut o, pc, end, p, &ctx);
+    }
+    if let Some(filter) = client {
+        o.push_str("function __nkClientArg(v){if(v&&typeof v==='object'&&typeof v.t==='string')return v;if(typeof v==='string')return RT.S(v);if(typeof v==='boolean')return RT.B(v);if(typeof v==='bigint')return RT.I(v);if(typeof v==='number')return Number.isInteger(v)?RT.I(v):RT.F(v);if(v===null||v===undefined)return RT.N();return v;}\n");
+        o.push_str("function __nkClientFrom(v){if(!v||typeof v!=='object'||typeof v.t!=='string')return v;if(v.t==='i'){if(typeof v.v==='bigint'&&(v.v>9007199254740991n||v.v< -9007199254740991n))return v.v;return Number(v.v);}if(v.t==='f')return v.v;if(v.t==='b')return v.v!==0;if(v.t==='s')return v.v;if(v.t==='n')return null;return v;}\n");
+        o.push_str("function __nkClientInvoke(pc,args,frame){var rt=RT.makeRt();var st=rt.st;for(var i=0;i<args.length;i++)st.push(__nkClientArg(args[i]));var base=rt.lb;rt.lb+=frame;var p=__NKAD[pc].v(rt,{drain:0,base:rt.lb});return p.then(function(){rt.lb=base;return __nkClientFrom(st.length?st.pop():null);},function(e){rt.lb=base;throw e;});}\n");
+        o.push_str("var __NK_CLIENT={\n");
+        if let Some(plan) = &p.uruk {
+            for entry in &plan.labels {
+                if !filter.contains(&entry.pc) {
+                    continue;
+                }
+                let frame = p.ins.get(entry.pc).map(|r| r.body).and_then(|b| p.frame_opt(b)).unwrap_or(0);
+                o.push_str(&format!("  \"{}\": function(){{ return __nkClientInvoke({}, Array.prototype.slice.call(arguments), {}); }},\n", crate::gen::c_escape(&entry.name), entry.pc, frame));
+            }
+        }
+        o.push_str("};\n");
+        o.push_str("if (typeof module !== \"undefined\") module.exports = __NK_CLIENT;\n");
+        o.push_str("if (typeof window !== \"undefined\") window.__NK_CLIENT = __NK_CLIENT;\n");
+        return o;
     }
     // The library surface: one `run(env)` per compiled program. env is
     // { argv: [..], stdin: "text", fs: { "name": "text" } }; the result is a

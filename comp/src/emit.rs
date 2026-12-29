@@ -30,6 +30,13 @@ fn glyph_of(idx: usize) -> char {
 // '@'-sentinels and macro names stay Ident; every other bare name becomes an
 // implicit LocalGet (dense slot-encodes it; text prints it bare).
 pub fn resolve_implicit_loads(toks: &[(u32, Tok)]) -> Vec<(u32, Tok)> {
+    resolve_implicit_loads_with(toks, &|_| false)
+}
+
+/// [`resolve_implicit_loads`] keeping the words `is_ext_word` accepts as
+/// Ident: an extension's ops are words of a file that `use`s it, and must
+/// not become loads (both encodings write them as the same ASCII name).
+pub fn resolve_implicit_loads_with(toks: &[(u32, Tok)], is_ext_word: &dyn Fn(&str) -> bool) -> Vec<(u32, Tok)> {
     fn collect_macros(toks: &[(u32, Tok)], out: &mut std::collections::HashSet<String>) {
         for (_, t) in toks {
             match t {
@@ -43,22 +50,22 @@ pub fn resolve_implicit_loads(toks: &[(u32, Tok)]) -> Vec<(u32, Tok)> {
     }
     let mut macros = std::collections::HashSet::new();
     collect_macros(toks, &mut macros);
-    fn walk(toks: &[(u32, Tok)], macros: &std::collections::HashSet<String>) -> Vec<(u32, Tok)> {
+    fn walk(toks: &[(u32, Tok)], macros: &std::collections::HashSet<String>, is_ext_word: &dyn Fn(&str) -> bool) -> Vec<(u32, Tok)> {
         toks.iter()
             .map(|(ln, t)| (*ln, match t {
-                Tok::Ident(n) if !n.starts_with('@') && !macros.contains(n) => Tok::LocalGet(n.clone()),
-                Tok::List(b) => Tok::List(walk(b, macros)),
-                Tok::Dict(b) => Tok::Dict(walk(b, macros)),
+                Tok::Ident(n) if !n.starts_with('@') && !macros.contains(n) && !is_ext_word(n) => Tok::LocalGet(n.clone()),
+                Tok::List(b) => Tok::List(walk(b, macros, is_ext_word)),
+                Tok::Dict(b) => Tok::Dict(walk(b, macros, is_ext_word)),
                 Tok::Task { name, count, body } => Tok::Task {
                     name: name.clone(),
                     count: *count,
-                    body: walk(body, macros),
+                    body: walk(body, macros, is_ext_word),
                 },
                 other => other.clone(),
             }))
             .collect()
     }
-    walk(toks, &macros)
+    walk(toks, &macros, is_ext_word)
 }
 
 // dense -> text: mnemonics; glyph names "v57" are already valid text idents
@@ -123,7 +130,6 @@ pub fn emit_text(toks: &[(u32, Tok)]) -> String {
             Tok::Method(n) => o.push_str(&format!("@{} ", n)),
             Tok::Mod(n) => o.push_str(&format!("mod \"{}\" ", escape_str(n))),
             Tok::Pub => o.push_str("pub "),
-            Tok::Method(n) => o.push_str(&format!("method {}: ", n)),
             Tok::MacroDef(n, body) => o.push_str(&format!("macro {} {{ {} }} ", n, emit_text(body))),
             Tok::StructDef(n, fields) => {
                 let fs: Vec<String> = fields.iter().map(|(f, t)| format!("{}:{}", f, t)).collect();
@@ -383,7 +389,6 @@ pub fn emit_dense(toks: &[(u32, Tok)]) -> String {
                 Tok::Mod(n) => o.push_str(&format!("{}\"{}\"", glyph_of(79), escape_str(n))),
                 Tok::Method(n) => o.push_str(&format!("{}{}", crate::lex::GLYPH_METHOD, escape_str(n))),
                 Tok::Pub => o.push_str(&format!("{}", glyph_of(80))),
-                Tok::Method(_) => user_err!("emit", None, "emit-dense: METHOD was removed in v10"),
                 Tok::MacroDef(n, body) => {
                     o.push_str(&format!("{}{} {{ ", glyph_of(28), n));
                     rec(body, names, next, weave, o);

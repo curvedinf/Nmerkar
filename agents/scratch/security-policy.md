@@ -12,3 +12,8 @@ every file remains inspectable, and existing occurrence is not consent.
 - One-time dispositions and later standing permissions are recorded here at
   the scope the user approved, never broadened by inference, and without
   sensitive values.
+- **2026-12-28 publication:** the user approved redacting the local home path
+  in the Uruk goal note and the personal-looking username in the package
+  fixture, and approved retaining the existing Git author/committer
+  attribution for this publication. These are one-time dispositions, not a
+  standing disclosure permission.

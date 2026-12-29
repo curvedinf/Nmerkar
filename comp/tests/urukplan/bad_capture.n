@@ -1,0 +1,8 @@
+; urukplan/bad_capture — the route captures two segments but the handler
+; declares one parameter (page.c uruk_register's own check).
+use "uruk"
+"/notes/:kind/:id" editor page
+ret serve
+
+editor: id!
+  "<p>one</p>" ret html

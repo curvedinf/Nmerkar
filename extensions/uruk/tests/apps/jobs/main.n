@@ -1,0 +1,144 @@
+; jobs — the durable-work app of Nmerkar-Uruk.md: named pools (`on`),
+; durable submission (`job`), the frozen worker input (`input`), recurring
+; work (`every`), tickets, bounded retries, cancellation and recovery.
+; URUK_DB chooses the SQLite ledger, URUK_POOLS the pool sizes
+; (jobs.sh runs this with URUK_POOLS=default:1 so a second slow job queues).
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+
+; shared state the worker labels use (shared vars cross threads)
+0 tries!
+0 ticks!
+0 indexed!
+
+"/" home public page
+"/slow" slowpage page
+"/api/slow/:id" slowjob api
+"/api/quick" quickjob api
+"/api/flaky" flakyjob api
+"/api/echo/:id" echojob api
+"/api/ticks" tickcount api
+"/api/indexed" indexedcount api
+"/notes/:id" editor page
+
+; the ticker: recurring work, registered before `ret serve`
+tick "default" on "120ms" every
+ret serve
+
+; ---- workers ----
+; the slow one: busy-waits a fixed 2.5s (the `now` op cannot be hoisted or
+; inlined away), so a test can watch a pending binding, cancel, or kill
+; the host mid-run and recover — deterministic at any optimization level
+0 s0!
+slowdue: ret now s0 2500000000 add lt
+slowstep: ret
+slow: n!
+  now s0!
+  slowdue slowstep while
+  ret 7
+
+; the quick one: the length of the frozen input (deterministic)
+measure: text!
+  ret text length
+
+; the flaky one: dies on the first two attempts, succeeds on the third —
+; the host's bounded retries must carry the job to done
+flaky: n!
+  tries++ consume
+  tries 2 gt check
+  ret 42
+
+; the ticker body: one shared count per firing (a zero-argument label —
+; a timer starts one, Nmerkar-Uruk.md "Worker calls, schedules and writes")
+tick:
+  ticks++ consume
+  ret ticks
+
+; the indexing worker of the editor's action (Nmerkar-Uruk.md
+; "Worker calls, schedules and writes"): submitted in the same action that
+; writes the note, its ticket consumed — the work is what matters
+indexNote: n!
+  indexed++ consume
+  ret indexed
+
+; a worker that reads its frozen input through `input` (no parameter bind)
+echoin:
+  ret input length
+
+; ---- handlers ----
+home:
+  "<h1>Jobs</h1><p><a href='/notes/1'>Open your note</a></p>"
+  ret html
+
+; a page with a pending binding: the slow job runs while the page is served
+slowpage:
+  "steady" slow "default" on job issues! show
+  "
+    <h1>Slow</h1>
+    <output pending='Checking…' error='Check failed'>Issues · {issues}</output>
+  "
+  ret html
+
+; submit the slow job (idempotent in the input) and show the ticket's
+; status and events — the events carry the job id, so a client can poll
+; /_uruk/jobs/<id>
+slowjob: id!
+  id slow "default" on job t!
+  t status st! show
+  t events evs! show
+  ret
+
+; the quick job, waited on with `result`
+quickjob:
+  "hello" measure "default" on job t!
+  t result r! show
+  t events evs! show
+  consume
+  ret
+
+; the flaky job: two failed attempts, then done
+flakyjob:
+  "x" flaky "default" on job t!
+  t result r! show
+  t events evs! show
+  ret
+
+; `input` inside a worker: the length of the note this was submitted with
+echojob: id!
+  id "Note.text" read text!
+  text echoin "default" on job t!
+  t result r! show
+  ret
+
+tickcount:
+  ticks ticks! show
+  ret
+
+indexedcount:
+  indexed indexed! show
+  ret
+
+; the editor: the text binding, a durable check of it, and a save that
+; commits the write and its indexing job together
+editor: id!
+  id "Note.text" read text! show
+  updateText action
+  text measure "default" on job issues! show
+  "
+    <h1>Note</h1>
+    <form onSubmit={updateText}>
+      <label>
+        Note
+        <textarea name='draft'>{text}</textarea>
+      </label>
+
+      <button>Save</button>
+    </form>
+    <output pending='Checking…' error='Check failed'>Issues · {issues}</output>
+  "
+  ret html
+
+updateText: id! draft!
+  id "Note.text" draft write
+  id indexNote "default" on job consume
+  ret

@@ -6,6 +6,23 @@ numbers are the current `OP_NAMES` indices in `comp/src/lex.rs`. Retired
 operations are listed with their fate. Behavior-only changes (same opcode,
 new semantics or performance) are listed under the commit that made them.
 
+## 2026-12-29 — Uruk isolation, action grants, and acceptance
+
+- **Uruk invocation pool and typed channel**: supervised requests and worker
+  claims use bounded prestarted children with epoch invalidation,
+  dispatch-time shared-variable snapshots, parent-validated entry/request
+  identity and operation masks, and parent-mediated synchronous `on … apply`.
+  Memory-budget rollback and fail-closed untrusted identity checks are gated;
+  a successful privileged UID transition remains environment-dependent.
+- **Uruk per-action job grants**: the build plan derives direct-label and
+  saved-Weave task grants from each action label body and emits them into the
+  action contract. The parent rejects an ungranted staged job before commit;
+  `grants.sh` covers both a normal action and a compile-time forged job.
+- **Uruk acceptance and browser boundaries**: `nk uruk test` runs the complete
+  proposal acceptance table, including strict boundaries, durable recovery,
+  memory limits, path-scoped event authorization, stale-generation handling,
+  and the CLI gate without recursive acceptance runs.
+
 ## 2026-12-28 — Uruk durable jobs, build plan, and exact transport
 
 - **Uruk jobs**: the extension now declares `on`, `job`, `input`, `every`,

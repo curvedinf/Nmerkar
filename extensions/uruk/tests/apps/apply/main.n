@@ -1,0 +1,14 @@
+use "uruk"
+"/api/apply" apply_info api
+"/api/core" core_info api
+ret serve
+apply_info:
+  [4] work "default" on apply r! show
+  ret
+core_info:
+  [3] twice apply r! show
+  ret
+work: n!
+  ret n loose 2 mul strict
+twice: n!
+  ret n loose 2 mul strict

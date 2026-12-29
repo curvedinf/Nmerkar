@@ -305,6 +305,92 @@ struct Site {
     op: &'static str, // the uruk word: "model", "page", …
 }
 
+fn label_name_at(p: &Program, task: &WeaveMeta) -> Option<String> {
+    p.labels.iter().find(|(name, _)| {
+        let bare = name.rsplit(':').next().unwrap_or(name);
+        bare == task.name && !bare.starts_with("__")
+    }).map(|(name, _)| name.clone())
+}
+
+/// Map each saved Weave variable to the mangled labels of its tasks.  The
+/// graph metadata is attached to a load immediately before the variable's
+/// store, so a short forward scan recovers the source-level name without
+/// guessing through arbitrary computations.
+fn saved_weave_names(p: &Program) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for (i, r) in p.ins.iter().enumerate() {
+        let Some(tasks) = &r.weave else { continue; };
+        let mut variable = None;
+        for j in i + 1..p.ins.len().min(i + 12) {
+            match &p.ins[j].op {
+                Ins::SetV(name) | Ins::LocalSet(name) => {
+                    variable = Some(name.clone());
+                    break;
+                }
+                Ins::LocalSetI(slot) => {
+                    if let Some(name) = p.local_names_of(p.ins[j].body)
+                        .and_then(|names| names.get(*slot)).cloned()
+                    {
+                        variable = Some(name);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            if p.ins[j].weave.is_some() { break; }
+        }
+        let Some(variable) = variable else { continue; };
+        let labels = tasks.iter().filter_map(|task| label_name_at(p, task)).collect();
+        out.insert(variable, labels);
+    }
+    out
+}
+
+/// Record the callable labels and saved-Weave task labels granted to one
+/// action.  Unknown/dynamic targets deliberately produce no grant; the host
+/// must reject their staged jobs rather than guessing at authority.
+fn derive_action_jobs(
+    p: &Program,
+    sites: &[Site],
+    action: &mut UrukAction,
+    saved: &HashMap<String, Vec<String>>,
+) {
+    let mut grants = Vec::new();
+    for site in sites.iter().filter(|site| {
+        site.comp == action.pc && matches!(site.op, "job" | "every")
+    }) {
+        let mut j = site.pc;
+        for _ in 0..8 {
+            if j == 0 { break; }
+            j -= 1;
+            match &p.ins[j].op {
+                Ins::PushAddr(label) => {
+                    grants.push(label.clone());
+                    break;
+                }
+                Ins::GetV(name) => {
+                    if let Some(labels) = saved.get(name) { grants.extend(labels.iter().cloned()); }
+                    break;
+                }
+                Ins::LocalGetI(slot) => {
+                    let name = p.local_names_of(p.ins[j].body)
+                        .and_then(|names| names.get(*slot)).cloned();
+                    if let Some(labels) = name.as_ref().and_then(|name| saved.get(name)) {
+                        grants.extend(labels.iter().cloned());
+                    }
+                    break;
+                }
+                Ins::PushS(_) | Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => {}
+                Ins::Simple(h) if *h == "op_uruk_on" || *h == "op_uruk_public" => {}
+                _ => break,
+            }
+        }
+    }
+    grants.sort();
+    grants.dedup();
+    action.jobs = grants;
+}
+
 fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
     // the component (nearest preceding user label, 0 = the top-level flow)
     // every site belongs to
@@ -559,6 +645,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             params,
             param_types,
             param_fields,
+            jobs: Vec::new(),
             comp: s.comp,
             line: s.line,
             file: s.file,
@@ -567,6 +654,13 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         let v = actions_by_comp.entry(s.comp).or_default();
         if !v.iter().any(|(_, x)| x.label == a.label) {
             v.push((s.pc, a));
+        }
+    }
+
+    let saved_weaves = saved_weave_names(p);
+    for actions in actions_by_comp.values_mut() {
+        for (_, action) in actions {
+            derive_action_jobs(p, &sites, action, &saved_weaves);
         }
     }
 

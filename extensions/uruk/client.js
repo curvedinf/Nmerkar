@@ -200,7 +200,7 @@
   function connectStream() {
     if (!D.csrf || !window.EventSource) return;
     if (streamSource) streamSource.close();
-    var source = new EventSource('/_uruk/stream?cursor=' + encodeURIComponent(streamCursor));
+    var source = new EventSource('/_uruk/stream?cursor=' + encodeURIComponent(streamCursor) + '&__path=' + encodeURIComponent(PATH));
     streamSource = source;
     source.addEventListener('job', handleStreamEvent);
     source.onerror = function () {

@@ -2082,9 +2082,10 @@ directories are no longer read.
 **Uruk** is the first extension (`extensions/uruk`, loaded with
 `use "uruk"`): a native HTTP host in which a Nmerkar program is a web
 application. This section specifies the host as it stands. The proposal
-(`extensions/uruk/Nmerkar-Uruk.md`) goes further: per-item durable fanout
-leases, complete dynamic boundary cases, and deployment hardening such as a
-prestarted process pool and separate OS identities remain implementation work.
+(`extensions/uruk/Nmerkar-Uruk.md`) is implemented through durable per-item
+fanout, typed browser/worker boundaries, a bounded prestarted invocation
+pool, and a parent-validated typed channel. Deployment-specific limits are
+called out below rather than being hidden by the acceptance runner.
 
 ### The ops
 
@@ -2126,8 +2127,11 @@ terminals produce a dictionary from `result`; showing the ticket itself
 requires an explicit projection. Tickets are maps containing the job id. The
 `status`, `result`, `events`, and `cancel` operations provide both the postfix
 surface and the `'ticket.status`-style receiver methods through the runtime's
-extension-send fallback. The synchronous in-pool `apply` spelling for an `on`
-target is also not implemented.
+extension-send fallback. In Uruk programs, `apply` on an `on` target is a
+synchronous call in the named pool. It uses a JSON-only call record and the
+same argument/result schemas as durable workers. A supervised request delegates
+that call to the trusted parent’s pool instead of attempting to fork or start
+a pool inside the restricted child; ordinary list-function `apply` is unchanged.
 
 The jobs ledger is SQLite (`link sqlite3`). `URUK_DB` selects its path (the
 default is `uruk.sqlite3`); it opens at `serve` when `URUK_DB` is set, or on
@@ -2138,7 +2142,10 @@ exposes `/_uruk/jobs/<id>`, `POST /_uruk/jobs/<id>/cancel`, and the SSE
 endpoint `/_uruk/stream` with `Last-Event-ID` and `cursor` replay. The
 browser consumes the stream, ignores stale job generations, and applies a
 refresh-and-patch on terminal events while preserving drafts. Showing a
-ticket publishes pending, result, or error state.
+ticket publishes pending, result, or error state. The browser supplies the
+page path with `__path`; for a captured private route, the host also checks
+that the session has an owned row matching the capture before authorizing the
+subscription. Cursor-only clients remain supported.
 
 When `URUK_DB` is set, model rows are also persisted in the same SQLite
 ledger and reloaded at startup; without it, the model store remains
@@ -2166,19 +2173,22 @@ The compiler's `uruk` pass records a build plan for Uruk programs and emits
 application labels. Structural route/model/action checks and statically
 visible template-content violations — unknown actions or values, malformed
 expressions, missing/ambiguous/extra form controls, and argument-count
-mismatches — are compile-time diagnostics. Dynamic registrations still require host validation. The `nk uruk
-dev/build/explain/test` commands are implemented; builds also emit a
-`.client.js` module containing only reachable pure helpers and a `.uruk.json`
-deployment manifest with the pure policy, routes, models, actions, parameter
-types, and supervisor flag. Hydration also carries each exposed action's
-browser-parameter names and types. Numeric and Boolean form controls are
-decoded only when they arrive as URL-encoded form fields; arbitrary JSON
-payloads keep their JSON types, so a numeric string in a typed integer field
-is rejected. Ticket `result` and `show` validate the delivered value against
-the producing label's schema, including each element of a fanout result.
-`nk uruk test` currently provides the disposable host smoke test; the
-complete proposal acceptance table still needs to be wired into that command.
-Complete contracts for every dynamic case remain implementation work.
+mismatches — are compile-time diagnostics. Dynamic registrations and dynamic
+fn cells still require host validation. The `nk uruk dev/build/explain/test`
+commands are implemented; builds also emit a `.client.js` module containing
+only reachable pure helpers and a `.uruk.json` deployment manifest with the
+pure policy, routes, models, actions, parameter types, job grants, and
+supervisor flag. Hydration also carries each exposed action's browser-parameter
+names and types. Numeric and Boolean form controls are decoded only when they
+arrive as URL-encoded form fields; arbitrary JSON payloads keep their JSON
+types, so a numeric string in a typed integer field is rejected. Ticket
+`result` and `show` validate the delivered value against the producing label's
+schema, including each element of a fanout result. Action job grants name the
+callable labels and saved-Weave tasks that the action may submit; the parent
+rejects an ungranted staged job before committing it. `nk uruk test` runs the
+disposable host smoke check and the complete proposal acceptance table through
+`extensions/uruk/tests/acceptance.sh`; a required skipped browser or identity
+check is a failure, not a pass.
 
 Fanout coordinators are expanded exactly once into durable child steps with
 `fanout_parent` and `item_index`. Each child has its own lease, retry, and
@@ -2195,7 +2205,11 @@ ledger writers. Children receive a clean environment, closed inherited
 descriptors other than the ledger/WAL/SHM files, `PRAGMA query_only=ON`, an
 empty runtime capability ceiling, resource limits, a Linux seccomp policy,
 and parent-death signalling. Results and staged writes/jobs cross through
-bounded shared memory; the parent validates and commits them. Scheduled jobs
+bounded shared memory; the parent validates and commits them. A bounded pool
+of prestarted one-invocation children reduces startup latency. Parent-side
+state epochs invalidate stale warm children, and dispatch-time shared-variable
+snapshots keep scheduler updates from causing stale retries. Synchronous
+`on … apply` requests use the parent’s typed channel and pool. Scheduled jobs
 are marked in the ledger and ordinary work is claimed first, preventing timer
 backlogs from starving requests.
 
@@ -2203,9 +2217,13 @@ backlogs from starving requests.
 `URUK_SUPERVISOR_CPU_SECONDS` bound wall time, address space, and CPU time;
 `URUK_SUPERVISOR_DEBUG=1` retains child diagnostics. A timeout kills the
 invocation without committing its staged work, and the next request starts
-with fresh process state. The current deployment model uses the existing OS
-identity with seccomp and no-new-privileges; separate OS identities and a
-prestarted process pool remain deployment work.
+with fresh process state. The channel carries release/entry/request identity
+and read/write/job masks; the parent verifies it before accepting results.
+Untrusted deployments that require a separate OS identity fail closed when
+that identity cannot be established. `URUK_SUPERVISOR_UNTRUSTED=1`,
+`URUK_SUPERVISOR_REQUIRE_IDENTITY=1`, or `URUK_SUPERVISOR_UID` requests the
+check; a successful UID transition requires a privileged integration
+environment and is not claimed by the unprivileged gate.
 
 ### Exact integers at the browser boundary
 

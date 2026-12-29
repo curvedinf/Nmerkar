@@ -523,6 +523,55 @@ try {
     }
   }
 
+  // 12. a correction supersedes an older slow result without losing the draft
+  if (!existsSync(NKBIN)) {
+    console.log('  skipped the generation fixture — no compiler at ' + NKBIN);
+  } else {
+    let generation = null;
+    try {
+      generation = await startApp('generation');
+      await open(cdp, '/notes/1', generation.base);
+      await page('(() => { document.querySelector("input[name=user]").value = "alice"; document.forms[0].submit(); return 1; })()');
+      for (let i = 0; i < 100 && (await page('location.pathname').catch(() => '')) !== '/notes/1'; i++) await sleep(50);
+      for (let i = 0; i < 100 && !(await page('!!(window.uruk && document.querySelector(\'textarea[name=draft]\'))').catch(() => false)); i++) await sleep(50);
+      await page(HELPERS);
+      for (let i = 0; i < 100 && !(await page('uruk && uruk.$("issues") && uruk.$("issues").ready').catch(() => false)); i++) await sleep(50);
+      await page('__t.draft().value = "old"; __t.submit();');
+      await page('__t.idle(1)');
+      let oldJob = 0;
+      for (let i = 0; i < 100 && !(oldJob = await page('uruk.$("issues").job')); i++) await sleep(50);
+      await page('__t.draft().value = ""; __t.submit();');
+      await page('__t.idle(2)');
+      let newJob = 0;
+      for (let i = 0; i < 100 && !(newJob = await page('uruk.$("issues").job')); i++) await sleep(50);
+      check('the correction starts a distinct job generation', true, oldJob > 0 && newJob > 0 && oldJob !== newJob);
+      let settled = false;
+      for (let i = 0; i < 150; i++) {
+        if (await page(`uruk.$("issues").job === ${newJob} && uruk.$("issues").ready && uruk.b("issues") === 0`)) { settled = true; break; }
+        await sleep(100);
+      }
+      check('the new generation publishes zero', true, settled);
+      let oldDone = false;
+      for (let i = 0; i < 150; i++) {
+        const record = await page(`fetch('/_uruk/jobs/${oldJob}', { credentials: 'same-origin' }).then((r) => r.json()).catch(() => null)`);
+        if (record && record.state === 'done' && record.result === 3) { oldDone = true; break; }
+        await sleep(100);
+      }
+      check('the old generation really returned three', true, oldDone);
+      await sleep(500);
+      check('a late old result cannot overwrite the new zero', 0, await page('uruk.b("issues")'));
+      check('the binding still names the new generation', newJob, await page('uruk.$("issues").job'));
+    } catch (e) {
+      bad('the stale-generation browser journey ran to the end', String(e && e.message || e).slice(0, 300));
+    } finally {
+      if (generation) {
+        const log = generation.log();
+        await generation.stop();
+        if (/signal 11|Segmentation|failed in the host/.test(log)) bad('the generation fixture server stayed healthy', log.slice(0, 120));
+      }
+    }
+  }
+
   if (cdp.problems.length) bad('the page ran without errors', cdp.problems.slice(0, 3).join(' | '));
   else ok('the page ran without errors (no exception, no console error)');
 } catch (e) {

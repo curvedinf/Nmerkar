@@ -305,6 +305,28 @@ fn cmd_test(args: &[String]) -> Result<(), Diagnostic> {
         return Err(error("uruk", "the test host did not answer /_uruk/me with 200"));
     }
     println!("uruk test: smoke pass");
+    if std::env::var_os("NK_URUK_TEST_SMOKE").is_some() {
+        return Ok(());
+    }
+    let mut script = PathBuf::from("extensions/uruk/tests/acceptance.sh");
+    if !script.exists() {
+        script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions/uruk/tests/acceptance.sh");
+    }
+    if !script.exists() {
+        return Err(error("uruk", "the Uruk acceptance runner is not installed at extensions/uruk/tests/acceptance.sh"));
+    }
+    let compiler = std::env::current_exe().map_err(|e| error("uruk", format!("cannot locate the compiler: {}", e)))?;
+    let tmp = if Path::new("/tmp/opencode").is_dir() { "/tmp/opencode" } else { "/tmp" };
+    let status = Command::new("sh")
+        .arg(&script)
+        .arg(&compiler)
+        .env("TMPDIR", tmp)
+        .status()
+        .map_err(|e| error("uruk", format!("cannot run the acceptance runner: {}", e)))?;
+    if !status.success() {
+        return Err(error("uruk", "one or more Uruk acceptance gates failed"));
+    }
+    println!("uruk test: acceptance pass");
     Ok(())
 }
 

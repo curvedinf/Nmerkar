@@ -39,5 +39,5 @@ spinbody: ret
 
 grow: id! draft!
   id "Note.text" draft write
-  1000000 8 array consume
+  100000000 8 array consume
   ret

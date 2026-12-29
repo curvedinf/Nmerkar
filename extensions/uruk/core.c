@@ -485,6 +485,14 @@ static void uruk_sup_worker_result(int ok, const char* result, const char* error
 static void uruk_sup_save_req(UrukReq* r);
 static void uruk_sup_note_shown(int shown);
 static void uruk_sup_defer(void);
+static void uruk_sup_state_touch(void);
+static void uruk_sup_require_channel(uint64_t operation, const char* what);
+static int uruk_sup_apply_request(const char* pool, const char* label, const char* args, int arity);
+static int uruk_sup_apply_wait(char* result, size_t resultn, char* error, size_t errorn);
+#define URUK_SUP_CHANNEL_MAGIC 0x55524347u
+#define URUK_SUP_OP_READ (1ULL << 0)
+#define URUK_SUP_OP_WRITE (1ULL << 1)
+#define URUK_SUP_OP_JOB (1ULL << 2)
 
 static void uruk_worker_read(Ctx* cx, Cell in, Cell opc); /* jobs.c */
 

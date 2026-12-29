@@ -52,7 +52,7 @@ else
   bad "client module execution" "$(cat "$T/module.err")"
 fi
 
-"$NK" uruk test "$REPO/comp/tests/urukcli/app.n" >"$T/test.out" 2>"$T/test.err" || {
+NK_URUK_TEST_SMOKE=1 "$NK" uruk test "$REPO/comp/tests/urukcli/app.n" >"$T/test.out" 2>"$T/test.err" || {
   bad "uruk test" "$(cat "$T/test.err")";
 }
 if grep -q 'uruk test: smoke pass' "$T/test.out"; then

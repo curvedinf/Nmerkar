@@ -1835,6 +1835,7 @@ pub fn simple_ins(name: &'static str) -> Ins {
 // ---------------- strict label-call arity (v13.1) ----------------
 // Fixed-effect table for the ops the macro above can't express cleanly.
 pub fn helper_effect(h: &str) -> Option<(i64, i64)> {
+    if h == "op_uruk_apply" { return Some((2, 1)); }
     crate::ops::by_helper(h).and_then(|d| d.effect)
 }
 

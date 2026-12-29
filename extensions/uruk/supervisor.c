@@ -16,6 +16,7 @@
 #include <linux/audit.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <grp.h>
 
 #define URUK_SUP_BODY (1024u * 1024u)
 #define URUK_SUP_HEADER (16u * 1024u)
@@ -68,7 +69,12 @@ typedef struct UrukSupSharedValue {
   int is_string, unsupported;
   char text[URUK_SUP_SHARED_TEXT];
 } UrukSupSharedValue;
+typedef struct UrukSupChannel {
+  uint64_t magic, operations, budget;
+  char entry[256], identity[160];
+} UrukSupChannel;
 typedef struct UrukSupervisorShared {
+  UrukSupChannel channel;
   volatile int ready, defer, shown, fatal;
   int status, uid, in_action;
   size_t body_len, headers_len;
@@ -88,13 +94,21 @@ typedef struct UrukSupervisorShared {
   int worker_ok, worker_cancelled;
   size_t worker_result_len, worker_error_len;
   char worker_result[URUK_SUP_BODY + 1], worker_error[4096], error[4096];
+  /* A supervised request can ask the trusted parent to perform a synchronous
+     apply in its named pool.  The child never forks or starts a local pool. */
+  volatile int apply_request, apply_done, apply_arity;
+  char apply_pool[64], apply_label[256], apply_args[URUK_SUP_ARGS];
+  char apply_result[URUK_SUP_BODY + 1], apply_error[4096];
   long nshvars;
   UrukSupSharedValue shvars[1024];
 } UrukSupervisorShared;
 
-static UrukSupervisorShared* uruk_sup_shared;
-static int uruk_sup_shown;
+static _Thread_local UrukSupervisorShared* uruk_sup_shared;
+static _Thread_local int uruk_sup_shown;
 static int uruk_sup_wait(pid_t pid, UrukSupervisorShared* s);
+static long uruk_sup_memory(void);
+static void uruk_sup_pool_start(void);
+static void uruk_sup_pool_stop(void);
 static UrukResp* uruk_supervised_handle(UrukHttpReq* q);
 static int uruk_label_by_name(const char* name, int arity, Cell* fn);
 
@@ -102,6 +116,62 @@ static int uruk_sup_enabled(void) {
   const char* v = getenv("URUK_SUPERVISOR");
   return v && *v && strcmp(v, "0") != 0;
 }
+static UrukSupChannel uruk_sup_request_channel(UrukHttpReq* q) {
+  UrukSupChannel c;
+  memset(&c, 0, sizeof(c));
+  c.magic = URUK_SUP_CHANNEL_MAGIC;
+  c.operations = URUK_SUP_OP_READ | URUK_SUP_OP_JOB;
+  if (uruk_starts(q->path, "/_uruk/action/")) c.operations |= URUK_SUP_OP_WRITE;
+  c.budget = (uint64_t)uruk_sup_memory();
+  const char* entry = q->path;
+  char* page = 0;
+  if (uruk_starts(q->path, "/_uruk/action/")) {
+    page = uruk_query_param(q, "__path");
+    if (page && page[0] == '/') entry = page;
+  }
+  char* vals[16];
+  int nv = 0;
+  UrukRoute* rt = uruk_route_match(entry, vals, &nv);
+  if (rt && rt->pattern) entry = rt->pattern;
+  for (int i = 0; i < nv; i++) free(vals[i]);
+  snprintf(c.entry, sizeof(c.entry), "%s", entry ? entry : q->path);
+  free(page);
+  char* nonce = uruk_random_hex();
+  snprintf(c.identity, sizeof(c.identity), "%s %s %s", q->method ? q->method : "", q->target ? q->target : "", nonce ? nonce : "");
+  free(nonce);
+  return c;
+}
+static UrukSupChannel uruk_sup_worker_channel(UrukClaimed* c) {
+  UrukSupChannel ch;
+  memset(&ch, 0, sizeof(ch));
+  ch.magic = URUK_SUP_CHANNEL_MAGIC;
+  ch.operations = URUK_SUP_OP_READ;
+  ch.budget = (uint64_t)uruk_sup_memory();
+  snprintf(ch.entry, sizeof(ch.entry), "%s", c->label ? c->label : "");
+  snprintf(ch.identity, sizeof(ch.identity), "%s/%lld/%lld/%s", c->task, c->step, c->job, c->token);
+  return ch;
+}
+static int uruk_sup_channel_equal(UrukSupChannel* a, UrukSupChannel* b) {
+  return a->magic == b->magic && a->operations == b->operations && a->budget == b->budget &&
+         !strcmp(a->entry, b->entry) && !strcmp(a->identity, b->identity);
+}
+static void uruk_sup_require_channel(uint64_t operation, const char* what) {
+  if (!uruk_supervisor_child) return;
+  if (!uruk_sup_shared || uruk_sup_shared->channel.magic != URUK_SUP_CHANNEL_MAGIC ||
+      !(uruk_sup_shared->channel.operations & operation))
+    uruk_fail("channel: %s is not granted to this invocation", what);
+}
+
+/* Do not let a child inherit the ledger mutex or SQLite's internal mutex in
+   a held state.  The child resets its copy during setup; the parent resumes
+   immediately after a successful fork. */
+static pid_t uruk_sup_fork(void) {
+  pthread_mutex_lock(&uruk_db_mu);
+  pid_t pid = fork();
+  if (pid > 0) pthread_mutex_unlock(&uruk_db_mu);
+  return pid;
+}
+
 static int uruk_sup_wanted(UrukHttpReq* q) {
   if (!uruk_sup_enabled()) return 0;
   if (uruk_starts(q->path, "/_uruk/") && !uruk_starts(q->path, "/_uruk/action/")) return 0;
@@ -110,6 +180,54 @@ static int uruk_sup_wanted(UrukHttpReq* q) {
 static long uruk_sup_timeout(void) { return uruk_env_long("URUK_SUPERVISOR_TIMEOUT_MS", 5000); }
 static long uruk_sup_memory(void) { return uruk_env_long("URUK_SUPERVISOR_MEMORY_BYTES", 134217728); }
 static long uruk_sup_cpu(void) { return uruk_env_long("URUK_SUPERVISOR_CPU_SECONDS", 5); }
+
+static int uruk_sup_identity_required(void) {
+  const char* untrusted = getenv("URUK_SUPERVISOR_UNTRUSTED");
+  const char* required = getenv("URUK_SUPERVISOR_REQUIRE_IDENTITY");
+  const char* uid = getenv("URUK_SUPERVISOR_UID");
+  return (untrusted && *untrusted && strcmp(untrusted, "0")) ||
+         (required && *required && strcmp(required, "0")) || (uid && *uid);
+}
+static int uruk_sup_target_uid(uid_t* out) {
+  const char* text = getenv("URUK_SUPERVISOR_UID");
+  if (!text || !*text) { *out = (uid_t)65534; return 0; }
+  char* end = 0;
+  errno = 0;
+  unsigned long long value = strtoull(text, &end, 10);
+  if (errno || end == text || *end || value > 4294967295ULL) return -1;
+  *out = (uid_t)value;
+  return 0;
+}
+static int uruk_sup_set_identity(void) {
+  if (!uruk_sup_identity_required()) return 0;
+  uid_t uid;
+  if (uruk_sup_target_uid(&uid) != 0 || geteuid() != 0 || uid == geteuid()) {
+    if (uruk_sup_shared) uruk_sup_shared->fatal = 5;
+    return -1;
+  }
+  if (setgroups(0, 0) || setgid((gid_t)uid) || setuid(uid)) {
+    if (uruk_sup_shared) uruk_sup_shared->fatal = 5;
+    return -1;
+  }
+  return 0;
+}
+static int uruk_sup_child_uid_matches(pid_t pid) {
+  if (!uruk_sup_identity_required()) return 1;
+  uid_t wanted;
+  if (uruk_sup_target_uid(&wanted) != 0) return 0;
+  char path[64], data[4096] = "";
+  snprintf(path, sizeof(path), "/proc/%d/status", pid);
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  ssize_t n = read(fd, data, sizeof(data) - 1);
+  close(fd);
+  if (n <= 0) return 0;
+  data[n] = 0;
+  char* line = strstr(data, "Uid:");
+  unsigned long long real = 0, effective = 0, saved = 0, filesystem = 0;
+  if (!line || sscanf(line, "Uid:%llu %llu %llu %llu", &real, &effective, &saved, &filesystem) != 4) return 0;
+  return real == wanted && effective == wanted && saved == wanted && filesystem == wanted;
+}
 
 /* A supervised child may read, but never write, the parent's ledger.  An
    existing idempotency key lets a retry attach to the committed job instead
@@ -265,6 +383,18 @@ static void uruk_sup_save_req(UrukReq* r) {
       uruk_sup_text(d->name, sizeof(d->name), rt->exposed[j]);
     }
   }
+#ifdef URUK_TEST_FORGE_JOB
+  /* Test-only fault injection: build with -DURUK_TEST_FORGE_JOB to prove
+     that the parent rejects a job absent from the action's grant set. */
+  if (s->in_action && s->nsubs == 0 && s->nsubs < URUK_REQ_SUBS) {
+    UrukSupSub* d = &s->subs[s->nsubs++];
+    d->weave = 0; d->arity = 5;
+    uruk_sup_text(d->label, sizeof(d->label), "main:saveItem");
+    uruk_sup_text(d->pool, sizeof(d->pool), "default");
+    uruk_sup_text(d->args, sizeof(d->args), "null");
+    d->idem[0] = 0;
+  }
+#endif
 }
 static void uruk_sup_note_shown(int shown) { uruk_sup_shown = shown; }
 static void uruk_sup_defer(void) { if (uruk_sup_shared) uruk_sup_shared->defer = 1; }
@@ -383,7 +513,7 @@ static void uruk_sup_seccomp(void) {
 #endif
 }
 
-static void uruk_sup_close_fds(const char* path, int keep_stderr) {
+static void uruk_sup_close_fds(const char* path, int keep_stderr, int keep_fd) {
   char* resolved = realpath(path, 0);
   const char* base = resolved ? resolved : path;
   char wal[4096], shm[4096], journal[4096];
@@ -395,10 +525,10 @@ static void uruk_sup_close_fds(const char* path, int keep_stderr) {
     char link[64], target[4096];
     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
     ssize_t n = readlink(link, target, sizeof(target) - 1);
-    int keep = 0;
+    int keep = fd == keep_fd;
     if (n > 0) {
       target[n] = 0;
-      keep = !strcmp(target, base) || !strcmp(target, wal) || !strcmp(target, shm) || !strcmp(target, journal);
+      keep |= !strcmp(target, base) || !strcmp(target, wal) || !strcmp(target, shm) || !strcmp(target, journal);
     }
     if (!keep) close(fd);
   }
@@ -407,9 +537,14 @@ static void uruk_sup_close_fds(const char* path, int keep_stderr) {
 
 static int uruk_sup_child_setup(void) {
   uruk_supervisor_child = 1;
+  if (!uruk_sup_shared || uruk_sup_shared->channel.magic != URUK_SUP_CHANNEL_MAGIC) {
+    if (uruk_sup_shared) uruk_sup_shared->fatal = 4;
+    return -1;
+  }
   uruk_sup_shown = 0;
   uruk_sup_reset_locks();
   uruk_sup_capture_initial();
+  if (uruk_sup_set_identity() != 0) return -1;
 #ifdef __linux__
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) _exit(2);
 #endif
@@ -422,7 +557,7 @@ static int uruk_sup_child_setup(void) {
   setenv("URUK_DB", path, 1);
   setenv("LC_ALL", "C", 1);
   uf_rt_ceiling();
-  uruk_sup_close_fds(path, debug);
+  uruk_sup_close_fds(path, debug, -1);
   free(path);
   if (!uruk_db) {
     if (uruk_sup_shared) { uruk_sup_shared->fatal = 2; uruk_sup_shared->status = 500; uruk_sup_shared->ready = 1; }
@@ -485,8 +620,10 @@ static void uruk_supervised_claim(UrukClaimed* c) {
     return;
   }
   memset(s, 0, sizeof(*s));
+  UrukSupChannel expected = uruk_sup_worker_channel(c);
+  s->channel = expected;
   uruk_sup_shared = s;
-  pid_t pid = fork();
+  pid_t pid = uruk_sup_fork();
   if (pid == 0) uruk_sup_worker_main(c);
   if (pid < 0) {
     uruk_sup_shared = 0; munmap(s, sizeof(*s));
@@ -495,8 +632,22 @@ static void uruk_supervised_claim(UrukClaimed* c) {
   }
   int waited = uruk_sup_wait(pid, s);
   uruk_sup_shared = 0;
+  if (c->sync) {
+    UrukSyncCall* sync = (UrukSyncCall*)c->sync;
+    if (waited <= 0) sync->error = uruk_strdup(waited < 0 ? "the isolated apply timed out" : "the isolated apply died");
+    else if (!uruk_sup_channel_equal(&s->channel, &expected)) sync->error = uruk_strdup("the isolated apply returned a mismatched channel");
+    else if (!s->fatal && uruk_sup_merge_shared(s) != 0) sync->error = uruk_strdup("the isolated apply returned an unsupported shared value");
+    else if (s->fatal) sync->error = uruk_strdup("the isolated apply returned an invalid result");
+    else if (s->worker_ok) sync->result_json = uruk_strdup(s->worker_result);
+    else sync->error = uruk_strdup(s->worker_error_len ? s->worker_error : "the isolated apply failed");
+    uruk_sync_signal(sync);
+    munmap(s, sizeof(*s));
+    return;
+  }
   if (waited <= 0) {
     uruk_step_retry(c->step, c->token, waited < 0 ? "the isolated worker timed out" : "the isolated worker died");
+  } else if (!uruk_sup_channel_equal(&s->channel, &expected)) {
+    uruk_step_retry(c->step, c->token, "the isolated worker returned a mismatched channel");
   } else if (!s->fatal && uruk_sup_merge_shared(s) != 0) {
     uruk_step_retry(c->step, c->token, "the isolated worker returned an unsupported shared value");
   } else if (s->fatal) {
@@ -528,10 +679,90 @@ static UrukResp* uruk_sup_response(UrukSupervisorShared* s) {
   return r;
 }
 
+static int uruk_sup_apply_request(const char* pool, const char* label, const char* args, int arity) {
+  UrukSupervisorShared* s = uruk_sup_shared;
+  if (!s) return -1;
+  uruk_sup_text(s->apply_pool, sizeof(s->apply_pool), pool);
+  uruk_sup_text(s->apply_label, sizeof(s->apply_label), label);
+  uruk_sup_text(s->apply_args, sizeof(s->apply_args), args);
+  s->apply_arity = arity;
+  if (s->fatal) return -1;
+  s->apply_done = 0;
+  __sync_synchronize();
+  s->apply_request = 1;
+  return 0;
+}
+static int uruk_sup_apply_wait(char* result, size_t resultn, char* error, size_t errorn) {
+  UrukSupervisorShared* s = uruk_sup_shared;
+  if (!s) return -1;
+  long long deadline = uruk_now_ms() + uruk_wait_ms();
+  while (!s->apply_done) {
+    if (uruk_now_ms() >= deadline) {
+      snprintf(error, errorn, "apply: the parent apply exceeded URUK_JOB_WAIT_MS");
+      return -1;
+    }
+    struct timespec pause = { 0, 10000000 };
+    nanosleep(&pause, 0);
+  }
+  if (s->apply_error[0]) {
+    snprintf(error, errorn, "%s", s->apply_error);
+    return -1;
+  }
+  snprintf(result, resultn, "%s", s->apply_result);
+  return 0;
+}
+
+static void uruk_sup_handle_apply(UrukSupervisorShared* s, long long deadline) {
+  if (!__sync_lock_test_and_set(&s->apply_request, 0)) return;
+  const char* pool_name = s->apply_pool[0] ? s->apply_pool : "default";
+  UrukPool* p = uruk_pool_get(pool_name, (int)uruk_env_long("URUK_POOL_WORKERS", 2));
+  if (!p) {
+    snprintf(s->apply_error, sizeof(s->apply_error), "apply: pool '%s' is unavailable", pool_name);
+    __sync_synchronize(); s->apply_done = 1;
+    return;
+  }
+  UrukSyncCall* call = (UrukSyncCall*)calloc(1, sizeof(*call));
+  if (!call) {
+    snprintf(s->apply_error, sizeof(s->apply_error), "apply: out of memory");
+    __sync_synchronize(); s->apply_done = 1;
+    return;
+  }
+  call->pool = p;
+  call->label = uruk_strdup(s->apply_label);
+  call->arity = s->apply_arity;
+  call->args_json = uruk_strdup(s->apply_args);
+  pthread_cond_init(&call->cv, 0);
+  uruk_pool_queue_sync(p, call);
+  struct timespec ts;
+  ts.tv_sec = (time_t)(deadline / 1000);
+  ts.tv_nsec = (long)((deadline % 1000) * 1000000);
+  int expired = 0;
+  pthread_mutex_lock(&p->sync_mu);
+  while (!call->done) {
+    int rc = pthread_cond_timedwait(&call->cv, &p->sync_mu, &ts);
+    if (rc == ETIMEDOUT && !call->done) { call->abandoned = 1; expired = 1; break; }
+  }
+  pthread_mutex_unlock(&p->sync_mu);
+  if (expired) {
+    snprintf(s->apply_error, sizeof(s->apply_error), "apply: the call in pool '%s' exceeded its deadline", pool_name);
+  } else if (call->error) {
+    snprintf(s->apply_error, sizeof(s->apply_error), "%s", call->error);
+  } else {
+    snprintf(s->apply_result, sizeof(s->apply_result), "%s", call->result_json ? call->result_json : "null");
+  }
+  if (!expired) uruk_sync_free(call);
+  __sync_synchronize(); s->apply_done = 1;
+}
+
 static int uruk_sup_wait(pid_t pid, UrukSupervisorShared* s) {
   long long deadline = uruk_now_ms() + uruk_sup_timeout();
   for (;;) {
-    if (s->ready) { int status; waitpid(pid, &status, 0); return 1; }
+    if (s->apply_request) uruk_sup_handle_apply(s, deadline);
+    if (s->ready) {
+      int status = 0;
+      if (!uruk_sup_child_uid_matches(pid)) { kill(pid, SIGKILL); waitpid(pid, &status, 0); return 0; }
+      waitpid(pid, &status, 0); return 1;
+    }
     int status = 0;
     pid_t got = waitpid(pid, &status, WNOHANG);
     if (got == pid) return 0;
@@ -543,12 +774,14 @@ static int uruk_sup_wait(pid_t pid, UrukSupervisorShared* s) {
   }
 }
 
-static UrukResp* uruk_sup_once(UrukHttpReq* q, UrukSupervisorShared** out) {
+static UrukResp* uruk_sup_once_fork(UrukHttpReq* q, UrukSupervisorShared** out) {
   UrukSupervisorShared* s = (UrukSupervisorShared*)mmap(0, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (s == MAP_FAILED) return uruk_json_error(500, "cannot allocate the supervisor channel");
   memset(s, 0, sizeof(*s));
+  UrukSupChannel expected = uruk_sup_request_channel(q);
+  s->channel = expected;
   uruk_sup_shared = s;
-  pid_t pid = fork();
+  pid_t pid = uruk_sup_fork();
   if (pid == 0) uruk_sup_child_main(q);
   if (pid < 0) { uruk_sup_shared = 0; munmap(s, sizeof(*s)); return uruk_json_error(500, "cannot start the isolated invocation"); }
   int waited = uruk_sup_wait(pid, s);
@@ -557,8 +790,415 @@ static UrukResp* uruk_sup_once(UrukHttpReq* q, UrukSupervisorShared** out) {
     munmap(s, sizeof(*s));
     return uruk_json_error(waited < 0 ? 504 : 500, waited < 0 ? "the isolated invocation timed out" : "the isolated invocation died");
   }
+  if (!uruk_sup_channel_equal(&s->channel, &expected)) {
+    munmap(s, sizeof(*s));
+    return uruk_json_error(500, "the isolated invocation returned a mismatched channel");
+  }
   *out = s;
   return uruk_sup_response(s);
+}
+
+/* ---- a bounded pool of prestarted one-invocation children ---- */
+#define URUK_SUP_POOL_MAX 16
+#define URUK_SUP_WIRE_MAGIC 0x55524b31u
+typedef struct UrukSupWireHead {
+  uint32_t magic, method, target, version, path, query, nh, keep_alive;
+  uint64_t body_len;
+} UrukSupWireHead;
+typedef struct UrukSupPoolSlot {
+  pid_t pid;
+  int fd;
+  int busy;
+  UrukSupervisorShared* shared;
+  unsigned long long epoch;
+} UrukSupPoolSlot;
+static UrukSupPoolSlot uruk_sup_pool[URUK_SUP_POOL_MAX];
+static int uruk_sup_pool_n;
+static int uruk_sup_pool_started;
+static pthread_mutex_t uruk_sup_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t uruk_sup_state_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic unsigned long long uruk_sup_state_epoch;
+
+static void uruk_sup_state_touch(void) {
+  /* A supervised child's registries are private copy-on-write state.  The
+     parent merges them later and touches the epoch there. */
+  if (uruk_supervisor_child) return;
+  atomic_fetch_add_explicit(&uruk_sup_state_epoch, 1, memory_order_acq_rel);
+}
+
+static void uruk_sup_pool_early_reset(void) {
+  /* fork may inherit a mutex held by another request thread.  No parent
+     lock is used by the warm child; reset everything before allocation. */
+  uruk_sup_reset_locks();
+  pthread_mutex_init(&uruk_sup_pool_mu, 0);
+  pthread_mutex_init(&uruk_sup_state_mu, 0);
+}
+
+static int uruk_sup_pool_enabled(void) {
+  pthread_mutex_lock(&uruk_sup_pool_mu);
+  int yes = uruk_sup_pool_started && uruk_sup_pool_n > 0;
+  pthread_mutex_unlock(&uruk_sup_pool_mu);
+  return yes;
+}
+static int uruk_sup_write_all(int fd, const void* data, size_t n) {
+  const char* p = (const char*)data;
+  while (n) {
+    ssize_t wrote = write(fd, p, n);
+    if (wrote < 0 && errno == EINTR) continue;
+    if (wrote <= 0) return -1;
+    p += wrote; n -= (size_t)wrote;
+  }
+  return 0;
+}
+static int uruk_sup_read_all(int fd, void* data, size_t n) {
+  char* p = (char*)data;
+  while (n) {
+    ssize_t got = read(fd, p, n);
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) return -1;
+    p += got; n -= (size_t)got;
+  }
+  return 0;
+}
+static int uruk_sup_write_string(int fd, const char* s) {
+  if (!s) s = "";
+  size_t n = strlen(s);
+  if (n > UINT32_MAX) return -1;
+  uint32_t len = (uint32_t)n;
+  return uruk_sup_write_all(fd, &len, sizeof(len)) || uruk_sup_write_all(fd, s, n) ? -1 : 0;
+}
+static int uruk_sup_read_string(int fd, char** out, size_t max) {
+  uint32_t n = 0;
+  if (uruk_sup_read_all(fd, &n, sizeof(n)) || n > max) return -1;
+  char* s = (char*)malloc((size_t)n + 1);
+  if (!s) return -1;
+  if (uruk_sup_read_all(fd, s, n)) { free(s); return -1; }
+  s[n] = 0; *out = s;
+  return 0;
+}
+typedef struct UrukSupWireShared {
+  uint32_t tag, is_string;
+  int64_t i;
+  double f;
+  char* text;
+} UrukSupWireShared;
+typedef struct UrukSupSharedSnapshot {
+  int count;
+  UrukSupWireShared* values;
+} UrukSupSharedSnapshot;
+
+static int uruk_sup_shared_supported(void) {
+  if (uf_nshvars > 1024) return 0;
+  for (long i = 0; i < uf_nshvars; i++) {
+    Cell c = uf_sh_get(uf_shvars_tbl[i]);
+    if (c.tag != T_INT && c.tag != T_FLOAT && c.tag != T_PTR && c.tag != T_BYTE &&
+        c.tag != T_TIME && c.tag != T_DUR && c.tag != T_BOOL) return 0;
+    if (c.tag == T_PTR && c.i && !uruk_is_str(c)) return 0;
+    if (uruk_is_str(c) && strlen(uruk_cstr(c)) > 1024 * 1024) return 0;
+  }
+  return 1;
+}
+static int uruk_sup_write_shared(int fd) {
+  uint32_t count = (uint32_t)uf_nshvars;
+  if (uruk_sup_write_all(fd, &count, sizeof(count))) return -1;
+  for (long i = 0; i < uf_nshvars; i++) {
+    Cell c = uf_sh_get(uf_shvars_tbl[i]);
+    uint32_t tag = (uint32_t)c.tag, string = (uint32_t)uruk_is_str(c);
+    int64_t integer = c.i;
+    double floating = c.tag == T_FLOAT ? uf_f(c) : 0;
+    const char* text = string ? uruk_cstr(c) : "";
+    uint32_t len = (uint32_t)strlen(text);
+    if (uruk_sup_write_all(fd, &tag, sizeof(tag)) || uruk_sup_write_all(fd, &string, sizeof(string)) ||
+        uruk_sup_write_all(fd, &integer, sizeof(integer)) || uruk_sup_write_all(fd, &floating, sizeof(floating)) ||
+        uruk_sup_write_all(fd, &len, sizeof(len)) || (len && uruk_sup_write_all(fd, text, len))) return -1;
+  }
+  return 0;
+}
+static void uruk_sup_free_shared(UrukSupSharedSnapshot* snapshot) {
+  if (snapshot->values) {
+    for (int i = 0; i < snapshot->count; i++) free(snapshot->values[i].text);
+    free(snapshot->values);
+  }
+  snapshot->values = 0; snapshot->count = 0;
+}
+static int uruk_sup_read_shared(int fd, UrukSupSharedSnapshot* snapshot) {
+  uint32_t count = 0;
+  snapshot->count = 0; snapshot->values = 0;
+  if (uruk_sup_read_all(fd, &count, sizeof(count)) || count > 1024 || count != (uint32_t)uf_nshvars) return -1;
+  snapshot->values = (UrukSupWireShared*)calloc(count ? count : 1, sizeof(*snapshot->values));
+  if (!snapshot->values) return -1;
+  snapshot->count = (int)count;
+  for (int i = 0; i < snapshot->count; i++) {
+    UrukSupWireShared* v = &snapshot->values[i];
+    uint32_t len = 0;
+    if (uruk_sup_read_all(fd, &v->tag, sizeof(v->tag)) || uruk_sup_read_all(fd, &v->is_string, sizeof(v->is_string)) ||
+        uruk_sup_read_all(fd, &v->i, sizeof(v->i)) || uruk_sup_read_all(fd, &v->f, sizeof(v->f)) ||
+        uruk_sup_read_all(fd, &len, sizeof(len)) || v->is_string > 1 || len > 1024 * 1024) goto fail;
+    if (v->is_string) {
+      v->text = (char*)malloc((size_t)len + 1);
+      if (!v->text) goto fail;
+      if (uruk_sup_read_all(fd, v->text, len)) goto fail;
+      v->text[len] = 0;
+    } else if (len) goto fail;
+  }
+  return 0;
+fail:
+  uruk_sup_free_shared(snapshot);
+  return -1;
+}
+static int uruk_sup_apply_shared(UrukSupSharedSnapshot* snapshot) {
+  if (snapshot->count != uf_nshvars) return -1;
+  for (int i = 0; i < snapshot->count; i++) {
+    UrukSupWireShared* v = &snapshot->values[i];
+    Cell c;
+    if (v->is_string) c = uruk_str(v->text ? v->text : "");
+    else if (v->tag == (uint32_t)T_INT) c = uruk_int(v->i);
+    else if (v->tag == (uint32_t)T_FLOAT) c = uf_mkf(v->f);
+    else if (v->tag == (uint32_t)T_BOOL) c = uruk_bool(v->i);
+    else if (v->tag == (uint32_t)T_PTR && !v->i) { c.tag = T_PTR; c.i = 0; }
+    else if (v->tag == (uint32_t)T_BYTE || v->tag == (uint32_t)T_TIME || v->tag == (uint32_t)T_DUR) {
+      c.tag = (int)v->tag; c.i = v->i;
+    } else return -1;
+    uf_sh_set(uf_shvars_tbl[i], c);
+  }
+  return 0;
+}
+
+static int uruk_sup_write_request(int fd, UrukHttpReq* q) {
+  if (q->nh < 0 || q->nh > 96 || q->body_len > URUK_MAX_BODY) return -1;
+  UrukSupWireHead h;
+  memset(&h, 0, sizeof(h));
+  h.magic = URUK_SUP_WIRE_MAGIC;
+  h.method = (uint32_t)strlen(q->method ? q->method : "");
+  h.target = (uint32_t)strlen(q->target ? q->target : "");
+  h.version = (uint32_t)strlen(q->version ? q->version : "");
+  h.path = (uint32_t)strlen(q->path ? q->path : "");
+  h.query = (uint32_t)strlen(q->query ? q->query : "");
+  h.nh = (uint32_t)q->nh; h.keep_alive = (uint32_t)q->keep_alive;
+  h.body_len = (uint64_t)q->body_len;
+  if (uruk_sup_write_all(fd, &h, sizeof(h))) return -1;
+  if (uruk_sup_write_string(fd, q->method) || uruk_sup_write_string(fd, q->target) ||
+      uruk_sup_write_string(fd, q->version) || uruk_sup_write_string(fd, q->path) ||
+      uruk_sup_write_string(fd, q->query)) return -1;
+  for (int i = 0; i < q->nh; i++)
+    if (uruk_sup_write_string(fd, q->hdrs[i].name) || uruk_sup_write_string(fd, q->hdrs[i].value)) return -1;
+  if (q->body_len && uruk_sup_write_all(fd, q->body, q->body_len)) return -1;
+  return uruk_sup_write_shared(fd);
+}
+static int uruk_sup_read_request(int fd, UrukHttpReq* q, UrukSupSharedSnapshot* snapshot) {
+  memset(q, 0, sizeof(*q));
+  snapshot->count = 0; snapshot->values = 0;
+  UrukSupWireHead h;
+  if (uruk_sup_read_all(fd, &h, sizeof(h)) || h.magic != URUK_SUP_WIRE_MAGIC ||
+      h.nh > 96 || h.body_len > URUK_MAX_BODY) return -1;
+  if (uruk_sup_read_string(fd, &q->method, 32) || uruk_sup_read_string(fd, &q->target, 1024 * 1024) ||
+      uruk_sup_read_string(fd, &q->version, 32) || uruk_sup_read_string(fd, &q->path, 1024 * 1024) ||
+      uruk_sup_read_string(fd, &q->query, 1024 * 1024)) goto fail;
+  q->nh = (int)h.nh; q->keep_alive = (int)h.keep_alive;
+  for (int i = 0; i < q->nh; i++) {
+    if (uruk_sup_read_string(fd, &q->hdrs[i].name, 256) ||
+        uruk_sup_read_string(fd, &q->hdrs[i].value, 65536)) goto fail;
+  }
+  q->body_len = (size_t)h.body_len;
+  q->body = (char*)malloc(q->body_len + 1);
+  if (!q->body) goto fail;
+  if (q->body_len && uruk_sup_read_all(fd, q->body, q->body_len)) goto fail;
+  q->body[q->body_len] = 0;
+  if (uruk_sup_read_shared(fd, snapshot)) goto fail;
+  return 0;
+fail:
+  uruk_sup_free_shared(snapshot);
+  uruk_http_free(q);
+  return -1;
+}
+
+static void uruk_sup_pool_child_main(int fd, UrukSupervisorShared* s) {
+  uruk_sup_shared = s;
+  UrukHttpReq q;
+  UrukSupSharedSnapshot snapshot;
+  if (uruk_sup_read_request(fd, &q, &snapshot) != 0) _exit(0);
+  if (uruk_sup_apply_shared(&snapshot) != 0) {
+    uruk_sup_free_shared(&snapshot); uruk_http_free(&q); _exit(2);
+  }
+  uruk_sup_free_shared(&snapshot);
+  if (uruk_sup_child_setup() != 0) { uruk_http_free(&q); _exit(2); }
+  UrukResp* r = uruk_handle_safely(&q);
+  uruk_sup_child_response(r);
+  _exit(2);
+}
+
+static int uruk_sup_pool_spawn(UrukSupPoolSlot* slot) {
+  UrukSupervisorShared* s = (UrukSupervisorShared*)mmap(0, sizeof(*s), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (s == MAP_FAILED) return -1;
+  memset(s, 0, sizeof(*s));
+  int fds[2];
+  if (pipe(fds) != 0) { munmap(s, sizeof(*s)); return -1; }
+  pid_t pid = uruk_sup_fork();
+  if (pid == 0) {
+    close(fds[1]);
+    uruk_sup_pool_early_reset();
+    /* An idle pooled child has no forking request thread to signal.  Its
+       private pipe gives EOF when the parent process exits; active children
+       install PR_SET_PDEATHSIG in uruk_sup_child_setup after dispatch. */
+    int debug = getenv("URUK_SUPERVISOR_DEBUG") != 0;
+    char* path = uruk_strdup(uruk_env("URUK_DB", "uruk.sqlite3"));
+    uruk_sup_close_fds(path, debug, fds[0]);
+    const char* preserved[] = {
+      "URUK_SUPERVISOR_MEMORY_BYTES", "URUK_SUPERVISOR_CPU_SECONDS",
+      "URUK_SUPERVISOR_TIMEOUT_MS", "URUK_SUPERVISOR_UNTRUSTED",
+      "URUK_SUPERVISOR_REQUIRE_IDENTITY", "URUK_SUPERVISOR_UID",
+      "URUK_SUPERVISOR_DEBUG", "URUK_JOB_WAIT_MS", "URUK_JOB_ATTEMPTS",
+      "URUK_LEASE_MS"
+    };
+    char* saved[sizeof(preserved) / sizeof(preserved[0])];
+    for (size_t i = 0; i < sizeof(preserved) / sizeof(preserved[0]); i++) {
+      const char* value = getenv(preserved[i]);
+      saved[i] = value ? uruk_strdup(value) : 0;
+    }
+    clearenv();
+    for (size_t i = 0; i < sizeof(preserved) / sizeof(preserved[0]); i++)
+      if (saved[i]) setenv(preserved[i], saved[i], 1);
+    for (size_t i = 0; i < sizeof(preserved) / sizeof(preserved[0]); i++) free(saved[i]);
+    setenv("NK_CAP_CEILING", "", 1);
+    setenv("URUK_DB", path, 1);
+    setenv("LC_ALL", "C", 1);
+    if (debug) setenv("URUK_SUPERVISOR_DEBUG", "1", 1);
+    free(path);
+    uruk_sup_pool_child_main(fds[0], s);
+  }
+  if (pid < 0) {
+    close(fds[0]); close(fds[1]); munmap(s, sizeof(*s));
+    return -1;
+  }
+  close(fds[0]);
+  slot->pid = pid; slot->fd = fds[1]; slot->busy = 0; slot->shared = s;
+  slot->epoch = atomic_load_explicit(&uruk_sup_state_epoch, memory_order_acquire);
+  return 0;
+}
+
+static int uruk_sup_pool_acquire(void) {
+  if (!uruk_sup_pool_enabled()) return -1;
+  long long deadline = uruk_now_ms() + uruk_sup_timeout();
+  for (;;) {
+    pthread_mutex_lock(&uruk_sup_pool_mu);
+    for (int i = 0; i < uruk_sup_pool_n; i++) {
+      UrukSupPoolSlot* slot = &uruk_sup_pool[i];
+      if (slot->pid > 0 && !slot->busy && slot->epoch != atomic_load_explicit(&uruk_sup_state_epoch, memory_order_acquire)) {
+        int status;
+        kill(slot->pid, SIGKILL);
+        waitpid(slot->pid, &status, 0);
+        if (slot->fd >= 0) close(slot->fd);
+        if (slot->shared) munmap(slot->shared, sizeof(*slot->shared));
+        slot->fd = -1; slot->pid = -1; slot->shared = 0;
+      }
+    }
+    for (int i = 0; i < uruk_sup_pool_n; i++) {
+      if (uruk_sup_pool[i].pid > 0 && !uruk_sup_pool[i].busy) {
+        uruk_sup_pool[i].busy = 1;
+        pthread_mutex_unlock(&uruk_sup_pool_mu);
+        return i;
+      }
+    }
+    for (int i = 0; i < uruk_sup_pool_n; i++)
+      if (uruk_sup_pool[i].pid <= 0) uruk_sup_pool_spawn(&uruk_sup_pool[i]);
+    pthread_mutex_unlock(&uruk_sup_pool_mu);
+    if (uruk_now_ms() >= deadline) return -2;
+    struct timespec ts = { 0, 10000000 };
+    /* Do not block worker/session merges while every pool slot is busy. */
+    pthread_mutex_unlock(&uruk_sup_state_mu);
+    nanosleep(&ts, 0);
+    pthread_mutex_lock(&uruk_sup_state_mu);
+  }
+}
+static void uruk_sup_pool_release(int index) {
+  pthread_mutex_lock(&uruk_sup_pool_mu);
+  UrukSupPoolSlot* slot = &uruk_sup_pool[index];
+  slot->busy = 0;
+  if (slot->fd >= 0) close(slot->fd);
+  slot->fd = -1; slot->pid = -1; slot->shared = 0;
+  if (uruk_sup_pool_started) uruk_sup_pool_spawn(slot);
+  pthread_mutex_unlock(&uruk_sup_pool_mu);
+}
+static UrukResp* uruk_sup_pool_once(UrukHttpReq* q, UrukSupervisorShared** out) {
+  if (!uruk_sup_shared_supported()) return uruk_sup_once_fork(q, out);
+  for (int attempt = 0; attempt < 3; attempt++) {
+    pthread_mutex_lock(&uruk_sup_state_mu);
+    int index = uruk_sup_pool_acquire();
+    if (index == -2) { pthread_mutex_unlock(&uruk_sup_state_mu); return uruk_json_error(504, "the isolated invocation pool is exhausted"); }
+    if (index < 0) { pthread_mutex_unlock(&uruk_sup_state_mu); return uruk_json_error(503, "the isolated invocation pool is stopping"); }
+    UrukSupPoolSlot* slot = &uruk_sup_pool[index];
+    pid_t pid = slot->pid;
+    int fd = slot->fd;
+    UrukSupervisorShared* s = slot->shared;
+    unsigned long long epoch = atomic_load_explicit(&uruk_sup_state_epoch, memory_order_acquire);
+    UrukSupChannel expected = uruk_sup_request_channel(q);
+    s->channel = expected;
+    if (uruk_sup_write_request(fd, q) != 0) {
+      kill(pid, SIGKILL); int status; waitpid(pid, &status, 0);
+      uruk_sup_pool_release(index);
+      pthread_mutex_unlock(&uruk_sup_state_mu);
+      return uruk_json_error(500, "cannot send the request to the isolated invocation");
+    }
+    /* Worker merges and host-only requests must be able to advance the
+       epoch while this invocation runs.  The response is retried if they do. */
+    pthread_mutex_unlock(&uruk_sup_state_mu);
+    uruk_sup_shared = s;
+    int waited = uruk_sup_wait(pid, s);
+    uruk_sup_shared = 0;
+    pthread_mutex_lock(&uruk_sup_state_mu);
+    int stale = epoch != atomic_load_explicit(&uruk_sup_state_epoch, memory_order_acquire);
+    uruk_sup_pool_release(index);
+    pthread_mutex_unlock(&uruk_sup_state_mu);
+    if (waited <= 0) {
+      munmap(s, sizeof(*s));
+      return uruk_json_error(waited < 0 ? 504 : 500, waited < 0 ? "the isolated invocation timed out" : "the isolated invocation died");
+    }
+    if (!uruk_sup_channel_equal(&s->channel, &expected)) {
+      munmap(s, sizeof(*s));
+      return uruk_json_error(500, "the isolated invocation returned a mismatched channel");
+    }
+    if (stale) { munmap(s, sizeof(*s)); continue; }
+    *out = s;
+    return uruk_sup_response(s);
+  }
+  return uruk_json_error(503, "application state changed repeatedly during the isolated invocation");
+}
+
+static void uruk_sup_pool_start(void) {
+  if (!uruk_sup_enabled()) return;
+  int n = (int)uruk_env_long("URUK_SUPERVISOR_POOL", 2);
+  if (n <= 0) return;
+  if (n > URUK_SUP_POOL_MAX) n = URUK_SUP_POOL_MAX;
+  pthread_mutex_lock(&uruk_sup_state_mu);
+  pthread_mutex_lock(&uruk_sup_pool_mu);
+  if (uruk_sup_pool_started) { pthread_mutex_unlock(&uruk_sup_pool_mu); pthread_mutex_unlock(&uruk_sup_state_mu); return; }
+  uruk_sup_pool_started = 1; uruk_sup_pool_n = n;
+  for (int i = 0; i < n; i++)
+    if (uruk_sup_pool_spawn(&uruk_sup_pool[i]) != 0)
+      uruk_log("supervisor: could not prestart pool slot %d", i);
+  pthread_mutex_unlock(&uruk_sup_pool_mu);
+  pthread_mutex_unlock(&uruk_sup_state_mu);
+}
+static void uruk_sup_pool_stop(void) {
+  pid_t pids[URUK_SUP_POOL_MAX]; int np = 0;
+  pthread_mutex_lock(&uruk_sup_state_mu);
+  pthread_mutex_lock(&uruk_sup_pool_mu);
+  if (!uruk_sup_pool_started) { pthread_mutex_unlock(&uruk_sup_pool_mu); pthread_mutex_unlock(&uruk_sup_state_mu); return; }
+  uruk_sup_pool_started = 0;
+  for (int i = 0; i < uruk_sup_pool_n; i++) {
+    UrukSupPoolSlot* slot = &uruk_sup_pool[i];
+    if (slot->pid > 0) pids[np++] = slot->pid;
+    if (slot->pid > 0) kill(slot->pid, SIGTERM);
+    if (slot->fd >= 0) close(slot->fd);
+    slot->fd = -1; slot->pid = -1; slot->busy = 0; slot->shared = 0;
+  }
+  pthread_mutex_unlock(&uruk_sup_pool_mu);
+  for (int i = 0; i < np; i++) { int status; waitpid(pids[i], &status, 0); }
+  pthread_mutex_unlock(&uruk_sup_state_mu);
+}
+static UrukResp* uruk_sup_once(UrukHttpReq* q, UrukSupervisorShared** out) {
+  if (uruk_sup_pool_enabled()) return uruk_sup_pool_once(q, out);
+  return uruk_sup_once_fork(q, out);
 }
 
 static UrukWeavePlan* uruk_sup_weave_plan(UrukSupWeave* w) {
@@ -596,11 +1236,25 @@ static void uruk_sup_merge_session(UrukHttpReq* q, UrukSupervisorShared* s, int 
   free(sid);
   if (!session) return;
   UrukSeen seen[URUK_REQ_SEEN]; int n = 0;
+  long long uid = uruk_session_uid(q);
   for (int i = 0; i < s->nseen && n < URUK_REQ_SEEN; i++) {
     UrukModel* m = uruk_model_find(s->seen[i].model);
     if (!m) continue;
-    seen[n].m = m; seen[n].id = s->seen[i].id;
-    seen[n].revision = s->seen[i].revision; seen[n].at_start = s->seen[i].at_start; n++;
+    long long id = s->seen[i].id;
+    UrukRowInfo info;
+    uruk_row_info(m, id, &info);
+    if (info.exists && m->has_owner && (!uid || info.owner != uid)) continue;
+    long long at_start = info.revision;
+    pthread_mutex_lock(&uruk_mu);
+    for (int k = 0; k < session->nseen; k++) {
+      if (session->seen[k].m == m && session->seen[k].id == id) {
+        at_start = session->seen[k].revision;
+        break;
+      }
+    }
+    pthread_mutex_unlock(&uruk_mu);
+    seen[n].m = m; seen[n].id = id;
+    seen[n].revision = info.revision; seen[n].at_start = at_start; n++;
   }
   uruk_session_merge(session, seen, n);
   uruk_session_unref(session);
@@ -609,6 +1263,7 @@ static void uruk_sup_merge_bound(UrukSupervisorShared* s) {
   for (int i = 0; i < s->nbound; i++) uruk_bound_set(s->bound[i].job, s->bound[i].name);
 }
 static void uruk_sup_merge_actions(UrukSupervisorShared* s) {
+  int changed = 0;
   for (int i = 0; i < s->nactions; i++) {
     UrukSupAction* d = &s->actions[i];
     if (uruk_action_find(d->name)) continue;
@@ -628,6 +1283,7 @@ static void uruk_sup_merge_actions(UrukSupervisorShared* s) {
     }
     uruk_actions[uruk_nactions++] = a;
     pthread_mutex_unlock(&uruk_mu);
+    changed = 1;
   }
   for (int i = 0; i < s->nexposures; i++) {
     UrukSupExposure* d = &s->exposures[i];
@@ -638,6 +1294,7 @@ static void uruk_sup_merge_actions(UrukSupervisorShared* s) {
     pthread_mutex_unlock(&uruk_mu);
     if (rt) uruk_route_expose(rt, d->name);
   }
+  if (changed) uruk_sup_state_touch();
 }
 
 static int uruk_sup_validate_job_args(const char* label, const char* text, char* err, size_t errn) {
@@ -653,11 +1310,94 @@ static int uruk_sup_validate_job_args(const char* label, const char* text, char*
   return ok;
 }
 
+static int uruk_sup_action_allowed(UrukHttpReq* q, UrukAction** out) {
+  const char* prefix = "/_uruk/action/";
+  if (!uruk_starts(q->path, prefix)) return 1;
+  const char* name = q->path + strlen(prefix);
+  UrukAction* act = uruk_action_find(name);
+  char* page = uruk_query_param(q, "__path");
+  char* vals[16];
+  int nv = 0;
+  UrukRoute* rt = page ? uruk_route_match(page, vals, &nv) : 0;
+  int ok = act && rt && uruk_route_exposes(rt, name);
+  for (int i = 0; i < nv; i++) free(vals[i]);
+  free(page);
+  if (ok && out) *out = act;
+  return ok;
+}
+
+static void uruk_sup_session_rows(UrukHttpReq* q, UrukSeen* out, int* nout) {
+  *nout = 0;
+  char* sid = uruk_cookie(q, "uruk_sid");
+  UrukSession* session = uruk_session_get(sid);
+  free(sid);
+  if (!session) return;
+  pthread_mutex_lock(&uruk_mu);
+  for (int i = 0; i < session->nseen && *nout < URUK_REQ_SEEN; i++) {
+    out[*nout] = session->seen[i];
+    out[*nout].at_start = out[*nout].revision;
+    (*nout)++;
+  }
+  pthread_mutex_unlock(&uruk_mu);
+  uruk_session_unref(session);
+}
+
+static void uruk_sup_merge_session_req(UrukHttpReq* q, UrukReq* r) {
+  char* sid = uruk_cookie(q, "uruk_sid");
+  UrukSession* session = uruk_session_get(sid);
+  free(sid);
+  if (session) {
+    uruk_session_merge(session, r->seen, r->nseen);
+    uruk_session_unref(session);
+  }
+}
+
+static int uruk_sup_write_allowed(UrukAction* act, const char* model, const char* field) {
+#ifdef UF_URUK_HAS_CONTRACTS
+  if (!act) return 0;
+  char full[256];
+  snprintf(full, sizeof(full), "%s.%s", model, field);
+  for (long i = 0; i < uf_uruk_contracts_n; i++) {
+    if (strcmp(uf_uruk_contracts[i].name, act->name)) continue;
+    for (long j = 0; j < uf_uruk_contracts[i].n; j++) {
+      const char* wanted = uf_uruk_contracts[i].fields[j];
+      if (wanted && !strcmp(wanted, full)) return 1;
+    }
+  }
+#else
+  (void)act; (void)model; (void)field;
+#endif
+  return 0;
+}
+
+static int uruk_sup_job_allowed(UrukAction* act, const char* label) {
+#ifdef UF_URUK_HAS_CONTRACTS
+  if (!act || !label) return 0;
+  for (long i = 0; i < uf_uruk_contracts_n; i++) {
+    if (strcmp(uf_uruk_contracts[i].name, act->name)) continue;
+    for (long j = 0; j < uf_uruk_contracts[i].njobs; j++) {
+      if (!strcmp(uf_uruk_contracts[i].jobs[j], label)) return 1;
+    }
+  }
+#else
+  (void)act; (void)label;
+#endif
+  return 0;
+}
+
 static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed) {
+  int action = uruk_starts(q->path, "/_uruk/action/");
+  UrukAction* act = 0;
+  if (!uruk_sup_action_allowed(q, &act)) return 403;
+  if (s->channel.magic != URUK_SUP_CHANNEL_MAGIC) return 403;
+  if (!(s->channel.operations & URUK_SUP_OP_WRITE) && s->nwrites) return 403;
+  if (!(s->channel.operations & URUK_SUP_OP_JOB) && s->nsubs) return 403;
+  if (!action && s->nwrites) return 405;
   if (s->uid != (int)uruk_session_uid(q)) return 403;
   UrukReq r;
   memset(&r, 0, sizeof(r));
-  r.cx = main_cx; r.uid = s->uid; r.in_action = s->in_action;
+  r.cx = main_cx; r.uid = s->uid; r.in_action = action;
+  uruk_sup_session_rows(q, r.seen, &r.nseen);
   for (int i = 0; i < s->nwrites; i++) {
     UrukSupWrite* d = &s->writes[i];
     UrukModel* m = uruk_model_find(d->model);
@@ -665,6 +1405,10 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
     int field = uruk_model_field(m, d->field);
     if (field < 0) { uruk_sup_free_req(&r); return 403; }
     if (d->tag != m->fields[field].tag) { uruk_sup_free_req(&r); return 400; }
+    if (action && !uruk_sup_write_allowed(act, m->name, m->fields[field].name)) {
+      uruk_sup_free_req(&r);
+      return 403;
+    }
     UrukWrite* w = &r.writes[r.nwrites];
     w->m = m; w->field = field; w->id = d->id; w->expected = d->expected; w->v.tag = d->tag;
     char* end = 0;
@@ -683,18 +1427,13 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
     }
     r.nwrites++;
   }
-  for (int i = 0; i < s->nseen; i++) {
-    UrukModel* m = uruk_model_find(s->seen[i].model);
-    if (!m) continue;
-    UrukSeen* v = &r.seen[r.nseen++];
-    v->m = m; v->id = s->seen[i].id; v->revision = s->seen[i].revision; v->at_start = s->seen[i].at_start;
-  }
   for (int i = 0; i < s->nsubs; i++) {
     UrukSupSub* d = &s->subs[i];
     if (!d->weave) {
       const char* label = uruk_name_intern(d->label);
       Cell fn = uf_mki(0);
       if (!label || !uruk_label_by_name(label, d->arity, &fn)) { uruk_sup_free_req(&r); return 404; }
+      if (action && !uruk_sup_job_allowed(act, label)) { uruk_sup_free_req(&r); return 403; }
       char why[512];
       if (!uruk_sup_validate_job_args(d->label, d->args, why, sizeof(why))) { uruk_sup_free_req(&r); return 400; }
     }
@@ -709,17 +1448,14 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
         const char* label = uruk_name_intern(p->tasks[k].label);
         Cell fn = uf_mki(0);
         if (!label || !uruk_label_by_name(label, p->tasks[k].arity, &fn)) { uruk_sup_free_req(&r); return 404; }
+        if (action && !uruk_sup_job_allowed(act, p->tasks[k].label)) { uruk_sup_free_req(&r); return 403; }
       }
     }
   }
   char* why = 0;
   int status = uruk_commit(&r, &why, changed);
-  if (!status) {
-    for (int i = 0; i < r.nseen && i < s->nseen; i++) {
-      s->seen[i].revision = r.seen[i].revision; s->seen[i].at_start = r.seen[i].at_start;
-    }
-    uruk_sup_merge_session(q, s, 1);
-  }
+  if (!status) uruk_sup_merge_session_req(q, &r);
+  else if (why && *why) uruk_sup_text(s->error, sizeof(s->error), why);
   free(why);
   uruk_sup_free_req(&r);
   return status;
@@ -764,9 +1500,14 @@ static UrukResp* uruk_supervised_handle(UrukHttpReq* q) {
       int status = uruk_sup_commit(q, s, &changed);
       uruk_sup_merge_bound(s);
       uruk_sup_merge_actions(s);
+      if (status) {
+        UrukResp* error = uruk_json_error(status, s->error[0] ? s->error : "the isolated action could not be committed");
+        uruk_resp_free(response);
+        munmap(s, sizeof(*s));
+        return error;
+      }
       uruk_resp_free(response);
       munmap(s, sizeof(*s));
-      if (status) return uruk_json_error(status, "the isolated action could not be committed");
       return uruk_sup_action_render(q, changed);
     }
     if (s->nsubs && !action) {
@@ -774,7 +1515,12 @@ static UrukResp* uruk_supervised_handle(UrukHttpReq* q) {
       int status = uruk_sup_commit(q, s, &changed);
       uruk_sup_merge_bound(s);
       uruk_sup_merge_actions(s);
-      if (status) { uruk_resp_free(response); munmap(s, sizeof(*s)); return uruk_json_error(status, "the isolated jobs could not be committed"); }
+      if (status) {
+        UrukResp* error = uruk_json_error(status, s->error[0] ? s->error : "the isolated jobs could not be committed");
+        uruk_resp_free(response);
+        munmap(s, sizeof(*s));
+        return error;
+      }
       if (attempt < 2) { uruk_resp_free(response); munmap(s, sizeof(*s)); continue; }
     }
     uruk_sup_merge_session(q, s, s->shown);

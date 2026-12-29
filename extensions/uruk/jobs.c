@@ -259,7 +259,22 @@ static const char* uruk_bound_get(long long job) {
 }
 
 /* ================= pools and threads ================= */
-typedef struct UrukPool { char* name; pthread_t th[64]; int n; } UrukPool;
+typedef struct UrukPool UrukPool;
+typedef struct UrukSyncCall {
+  UrukPool* pool;
+  char* label;
+  int arity;
+  char* args_json, *result_json, *error;
+  int done, abandoned;
+  pthread_cond_t cv;
+  struct UrukSyncCall* next;
+} UrukSyncCall;
+typedef struct UrukPool {
+  char* name; pthread_t th[64]; int n;
+  UrukSyncCall* sync_head, *sync_tail;
+  pthread_mutex_t sync_mu;
+  pthread_cond_t sync_cv;
+} UrukPool;
 #define URUK_MAXPOOLS 32
 static UrukPool* uruk_pools[URUK_MAXPOOLS];
 static int uruk_npools;
@@ -281,6 +296,8 @@ static UrukPool* uruk_pool_get(const char* name, int n) {
   if (!p && uruk_npools < URUK_MAXPOOLS) {
     p = (UrukPool*)calloc(1, sizeof(UrukPool));
     if (p) {
+      pthread_mutex_init(&p->sync_mu, 0);
+      pthread_cond_init(&p->sync_cv, 0);
       p->name = uruk_strdup(name);
       if (!p->name) {
         free(p);
@@ -318,6 +335,43 @@ static UrukPool* uruk_pool_get(const char* name, int n) {
   }
   return p;
 }
+static void uruk_sync_free(UrukSyncCall* c) {
+  if (!c) return;
+  free(c->label); free(c->args_json); free(c->result_json); free(c->error);
+  pthread_cond_destroy(&c->cv);
+  free(c);
+}
+static void uruk_sync_signal(UrukSyncCall* c) {
+  pthread_mutex_lock(&c->pool->sync_mu);
+  c->done = 1;
+  pthread_cond_broadcast(&c->cv);
+  int abandoned = c->abandoned;
+  pthread_mutex_unlock(&c->pool->sync_mu);
+  if (abandoned) uruk_sync_free(c);
+}
+static void uruk_pool_queue_sync(UrukPool* p, UrukSyncCall* c) {
+  pthread_mutex_lock(&p->sync_mu);
+  c->next = 0;
+  if (p->sync_tail) p->sync_tail->next = c;
+  else p->sync_head = c;
+  p->sync_tail = c;
+  pthread_mutex_unlock(&p->sync_mu);
+  URUK_TX_LOCK();
+  uruk_jobs_wake_locked();
+  URUK_TX_UNLOCK();
+}
+static UrukSyncCall* uruk_pool_take_sync(UrukPool* p) {
+  pthread_mutex_lock(&p->sync_mu);
+  UrukSyncCall* c = p->sync_head;
+  if (c) {
+    p->sync_head = c->next;
+    if (!p->sync_head) p->sync_tail = 0;
+    c->next = 0;
+  }
+  pthread_mutex_unlock(&p->sync_mu);
+  return c;
+}
+
 /* URUK_POOLS="name:N,name2" — the pools to start at boot, with their sizes
    (parsed first, so an explicit `default:N` wins over the default count) */
 static void uruk_pools_boot(void) {
@@ -581,9 +635,11 @@ typedef struct UrukClaimed {
   int arity;
   int kind, fanout, terminal, multi, vector;
   long long fanout_parent, item_index;
+  void* sync; /* synchronous apply call, not a durable ledger step */
   char task[64];
 } UrukClaimed;
 static void uruk_supervised_claim(UrukClaimed* c);
+static void uruk_run_sync(UrukSyncCall* c);
 static void uruk_run_weave_claimed(UrukClaimed* c);
 static void uruk_claim_free(UrukClaimed* c) {
   free(c->args);
@@ -1164,6 +1220,7 @@ static int uruk_validate_args(const char* label, Cell args, char* err, size_t er
    label contained in this thread's own context and collector region.
    What crosses back into the ledger is text. */
 static void uruk_run_claimed(UrukClaimed* c) {
+  if (c->sync) { uruk_run_sync((UrukSyncCall*)c->sync); return; }
   if (c->kind == 1) {
     uruk_run_weave_claimed(c);
     return;
@@ -1269,10 +1326,82 @@ static void uruk_run_claimed(UrukClaimed* c) {
   uruk_gc_leave();
 }
 
+/* Execute one synchronous apply call in this worker's own collector region.
+   The caller and worker share only strings; no GC cell crosses the queue. */
+static void uruk_run_sync(UrukSyncCall* c) {
+  int ok = 0, arg_protected = 0, work_protected = 0, out_protected = 0;
+  char* result = 0, *error = 0;
+  Cell fn = uf_mki(0), argcell = uf_mki(0), out = uf_mki(0);
+  Ctx* cx = 0;
+  int root_base = 0;
+  if (!uruk_label_by_name(c->label, c->arity, &fn)) {
+    error = uruk_fmt("apply: the label '%s' cannot be found in this process", c->label);
+    goto finish;
+  }
+  uruk_gc_enter();
+  cx = ctx_new(1 << 16, 1 << 13);
+  root_base = uf_tr_depth();
+  argcell = uruk_str(c->args_json ? c->args_json : "null");
+  UF_PROTECT((void**)(void*)&argcell.i); arg_protected = 1;
+  UrukJsonArg ja;
+  ja.cx = cx; ja.in = argcell; ja.out = uf_mki(0);
+  if (!uf_try_host(cx, uruk_parse_cb, &ja)) {
+    error = uruk_fmt("apply: the argument vector is not valid JSON: %s", uf_die_last());
+    goto finish;
+  }
+  uruk_work.frozen = ja.out; uruk_work.live = 1;
+  UF_PROTECT((void**)(void*)&uruk_work.frozen.i); work_protected = 1;
+  char why[512];
+  if (!uruk_validate_args(c->label, ja.out, why, sizeof(why))) {
+    error = uruk_strdup(why);
+    goto finish;
+  }
+  int nargs = 0;
+  Dyn* list = uruk_as_list(ja.out);
+  if (list) {
+    for (uint64_t i = 0; i < list->len && nargs < 64; i++) { pushc(cx, list->data[i]); nargs++; }
+  } else if (!(ja.out.tag == T_PTR && !ja.out.i)) {
+    pushc(cx, ja.out); nargs = 1;
+  }
+  UfFn* f = (UfFn*)fn.i;
+  if (!uf_try_call(cx, fn, nk_spawn_frame(f->addr), nargs, &out)) {
+    error = uruk_strdup(uf_die_last());
+    goto finish;
+  }
+  UF_PROTECT((void**)(void*)&out.i); out_protected = 1;
+  if (!uruk_validate_result(c->label, out, 0, why, sizeof(why))) error = uruk_strdup(why);
+  else {
+    result = uruk_json_text(cx, &out);
+    if (!result) error = uruk_fmt("apply: the result cannot be encoded as JSON: %s", uf_die_last());
+    else ok = 1;
+  }
+finish:
+  if (out_protected) UF_UNPROTECT();
+  if (work_protected) { uruk_work.live = 0; UF_UNPROTECT(); }
+  if (arg_protected) UF_UNPROTECT();
+  if (cx) { uf_tr_unwind(root_base); ctx_free(cx); uruk_gc_leave(); }
+  if (!ok && (!error || !*error)) { free(error); error = uruk_strdup("apply: the worker died without a message"); }
+  c->result_json = result; c->error = error;
+  if (uruk_supervisor_child && uruk_supervisor_worker) uruk_sup_worker_result(ok, result, error, 0);
+  else uruk_sync_signal(c);
+}
+
 static void* uruk_pool_worker(void* arg) {
   UrukPool* p = (UrukPool*)arg;
   for (;;) {
     if (uruk_shutdown) return 0;
+    UrukSyncCall* sync = uruk_pool_take_sync(p);
+    if (sync) {
+      if (uruk_sup_enabled()) {
+        UrukClaimed c;
+        memset(&c, 0, sizeof(c));
+        c.sync = sync; c.label = sync->label; c.arity = sync->arity;
+        snprintf(c.task, sizeof(c.task), "apply");
+        snprintf(c.token, sizeof(c.token), "sync");
+        uruk_supervised_claim(&c);
+      } else uruk_run_sync(sync);
+      continue;
+    }
     UrukClaimed c;
     if (!uruk_job_claim(p->name, &c)) {
       /* nothing ready: wait for a transition, or look again in 100ms */
@@ -1482,12 +1611,99 @@ static void uruk_job_target(Cell target, Cell* fn, const char** pool) {
   uruk_fail("job: the target is an `on` target, a label, or a saved Weave, not %s", uruk_cell_name(target));
 }
 
+/* `apply` on an `on` target: execute the label synchronously in its named
+   pool.  Other values retain the core list-function apply behavior. */
+static void op_uruk_apply(Ctx* cx) {
+  Cell target = pop(cx), args = pop(cx);
+  UF_PROTECT((void**)(void*)&target.i);
+  UF_PROTECT((void**)(void*)&args.i);
+  Cell fn;
+  const char* pool = 0;
+  if (!uruk_is_target(target, &fn, &pool)) {
+    pushc(cx, args); pushc(cx, target);
+    UF_UNPROTECT(); UF_UNPROTECT();
+    op_apply(cx);
+    return;
+  }
+  if (fn.tag != T_FN) uruk_fail("apply: an `on` target must contain a label");
+  UfFn* f = (UfFn*)fn.i;
+  char* label = uruk_strdup(f->nm);
+  int arity = f->ar;
+  char* args_json = uruk_json_text(cx, &args);
+  if (!args_json) uruk_fail("apply: the argument vector cannot be encoded as JSON: %s", uf_die_last());
+  UrukSyncCall* call = (UrukSyncCall*)calloc(1, sizeof(*call));
+  if (!call) { free(label); free(args_json); uruk_fail("apply: out of memory"); }
+  call->label = label; call->arity = arity; call->args_json = args_json;
+  pthread_cond_init(&call->cv, 0);
+  if (uruk_supervisor_child) {
+    if (uruk_supervisor_worker) uruk_fail("apply: a worker step cannot make a nested apply");
+    uruk_sup_require_channel(URUK_SUP_OP_JOB, "apply");
+    size_t result_cap = 1024 * 1024 + 1;
+    char* result = (char*)malloc(result_cap);
+    if (!result) uruk_fail("apply: out of memory");
+    char error[4096] = "";
+    if (uruk_sup_apply_request(pool, label, args_json, arity) != 0) {
+      free(result);
+      uruk_fail("apply: the supervisor channel is unavailable or too small");
+    }
+    int apply_status = uruk_sup_apply_wait(result, result_cap, error, sizeof(error));
+    if (apply_status) call->error = uruk_strdup(error[0] ? error : "apply: the parent apply failed");
+    else call->result_json = uruk_strdup(result);
+    free(result);
+  } else {
+    UrukPool* p = uruk_pool_get(pool, (int)uruk_env_long("URUK_POOL_WORKERS", 2));
+    if (!p) { free(label); free(args_json); uruk_fail("apply: pool '%s' is unavailable", pool); }
+    call->pool = p;
+    uruk_pool_queue_sync(p, call);
+    long long deadline = uruk_now_ms() + uruk_wait_ms();
+    struct timespec ts;
+    ts.tv_sec = (time_t)(deadline / 1000);
+    ts.tv_nsec = (long)((deadline % 1000) * 1000000);
+    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&p->sync_mu);
+    while (!call->done) {
+      int rc = pthread_cond_timedwait(&call->cv, &p->sync_mu, &ts);
+      if (rc == ETIMEDOUT && !call->done) {
+        call->abandoned = 1;
+        pthread_mutex_unlock(&p->sync_mu);
+        uruk_fail("apply: the call in pool '%s' exceeded URUK_JOB_WAIT_MS", pool);
+      }
+    }
+    pthread_mutex_unlock(&p->sync_mu);
+  }
+  if (call->error) {
+    char message[512];
+    snprintf(message, sizeof(message), "%s", call->error);
+    uruk_sync_free(call);
+    uruk_fail("apply: %s", message);
+  }
+  if (!call->result_json) { uruk_sync_free(call); uruk_fail("apply: the worker returned no result"); }
+  Cell text = uruk_str(call->result_json);
+  UF_PROTECT((void**)(void*)&text.i);
+  UrukJsonArg ja;
+  ja.cx = cx; ja.in = text; ja.out = uf_mki(0);
+  int ok = uf_try_host(cx, uruk_parse_cb, &ja);
+  if (!ok) {
+    char message[512];
+    snprintf(message, sizeof(message), "%s", uf_die_last());
+    UF_UNPROTECT();
+    uruk_sync_free(call);
+    uruk_fail("apply: the result cannot be decoded: %s", message);
+  }
+  UF_UNPROTECT();
+  pushc(cx, ja.out);
+  uruk_sync_free(call);
+  UF_UNPROTECT(); UF_UNPROTECT();
+}
+
 /* `job` — args target → ticket: submit the durable run. Outside an action
    the job is in the ledger before the op answers ("before replying, the
    host commits … the input values"); inside one it is staged with the
    writes and inserted when the action commits — a rollback discards
    both. The ticket is a map naming the job (0 while provisional). */
 static void op_uruk_job(Ctx* cx) {
+  if (uruk_supervisor_worker) uruk_fail("job: a worker step cannot submit a nested job");
+  uruk_sup_require_channel(URUK_SUP_OP_JOB, "job");
   UrukReq* r = uruk_req;
   Cell target = pop(cx), args = pop(cx);
   UF_PROTECT((void**)(void*)&args.i);

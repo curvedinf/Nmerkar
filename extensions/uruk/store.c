@@ -92,6 +92,7 @@ static UrukSession* uruk_session_new(long long uid) {
   s->next = uruk_sessions;
   uruk_sessions = s;
   pthread_mutex_unlock(&uruk_mu);
+  uruk_sup_state_touch();
   return s;
 }
 /* the session of a cookie value, referenced by the caller (which answers
@@ -138,6 +139,7 @@ static void uruk_session_drop(const char* sid) {
       t->next = 0;
       pthread_mutex_unlock(&uruk_mu);
       uruk_session_unref(t);
+      uruk_sup_state_touch();
       return;
     }
   }
@@ -155,6 +157,7 @@ static void uruk_session_merge(UrukSession* s, const UrukSeen* seen, int n) {
     s->seen[at] = seen[k];
   }
   pthread_mutex_unlock(&uruk_mu);
+  uruk_sup_state_touch();
 }
 
 /* ================= models ================= */
@@ -348,7 +351,9 @@ static UrukRow* uruk_row_create(UrukModel* m, long long id, long long uid) {
   t->rows[t->n].id = id;
   t->rows[t->n].revision = 1;
   t->rows[t->n].vals = vals;
-  return &t->rows[t->n++];
+  UrukRow* row = &t->rows[t->n++];
+  uruk_sup_state_touch();
+  return row;
 }
 /* undo a creation of this commit (its row is empty: no value was applied) */
 static void uruk_row_forget(UrukModel* m, long long id) {
@@ -359,6 +364,7 @@ static void uruk_row_forget(UrukModel* m, long long id) {
     free(t->rows[i].vals);
     t->rows[i] = t->rows[t->n - 1];
     t->n--;
+    uruk_sup_state_touch();
     return;
   }
 }
@@ -447,6 +453,7 @@ static long long uruk_req_expected(UrukSeen* s) { return s->at_start >= 0 ? s->a
    as its field's own value (an empty text is a value); the first write
    creates it. */
 static void op_uruk_read(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_READ, "read");
   UrukReq* r = uruk_req;
   Cell opc = pop(cx), in = pop(cx);
   const char* op = uruk_cstr(opc);
@@ -483,6 +490,7 @@ static void op_uruk_read(Ctx* cx) {
    conflict). A row the request never came to know cannot be written: read
    it first. */
 static void op_uruk_write(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "write");
   UrukReq* r = uruk_req;
   if (!r) uruk_fail("write: only inside a handler");
   if (!r->in_action) uruk_reject(405, "write: a change needs an action (a GET handler may only read)");
@@ -696,5 +704,6 @@ static int uruk_commit(UrukReq* r, char** msg, int* changed) {
     *msg = uruk_strdup(status ? buf : "out of memory");
     return status ? status : 500;
   }
+  if (*changed || r->jobs_committed) uruk_sup_state_touch();
   return 0;
 }

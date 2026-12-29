@@ -1,0 +1,23 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+"/api/write" writejob api
+"/api/note/:id" note api
+"/api/ping" ping api
+weave
+  source:
+    ret input
+  total: source!
+    1 "Note.text" "forged" write
+    ret 1
+save badweave!
+ret serve
+writejob:
+  "x" badweave "default" on job t!
+  t result r! show
+  ret
+note: id!
+  id "Note.text" read text! show
+  ret
+ping:
+  "pong" pong! show
+  ret

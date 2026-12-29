@@ -50,6 +50,7 @@ like() { # name, pattern, got
   esac
 }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }            # the status
+stream_code() { curl -s -o /dev/null --max-time 1 -w '%{http_code}' "$@"; }
 get() { curl -s "$@"; }                                             # the body
 act() { # jar, csrf, json, page-path → "body [status]" (the updateText action)
   curl -s -b "$1" -H "X-Uruk-CSRF: $2" -H 'Content-Type: application/json' -d "$3" -w ' [%{http_code}]' \
@@ -199,6 +200,8 @@ check '{"ok":false,"error":"Note 1: not yours"} [403]' "another user's endpoint 
 check '{"ok":false,"error":"Note 1: not yours"} [403]' "another user's write answers 403" "$(act "$B" "$CSRFB" '{"draft":"hack"}' /notes/1)"
 check "$COMMITTED" "the same user writes a record of their own" "$(committed "$(act "$B" "$CSRFB" '{"draft":"Bob"}' /notes/2)")"
 check '{"content":"Bob","bytes":3}' "…and reads it" "$(get -b "$B" "$BASE/api/notes/2")"
+check 403 "another account's note event subscription is refused" "$(stream_code -b "$B" "$BASE/_uruk/stream?__path=/notes/1&cursor=0")"
+check 200 "the owner's note event subscription is allowed" "$(stream_code -b "$A" "$BASE/_uruk/stream?__path=/notes/1&cursor=0")"
 
 # ---- 9. routing and methods ----
 check 404 "no route answers 404" "$(code -b "$A" "$BASE/nope")"

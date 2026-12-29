@@ -123,6 +123,7 @@ static int uruk_route_exposes(UrukRoute* rt, const char* name) {
 }
 static void uruk_route_expose(UrukRoute* rt, const char* name) {
   char* copy = uruk_strdup(name);
+  int added = 0;
   pthread_mutex_lock(&uruk_mu);
   if (uruk_route_exposes_locked(rt, name)) {
     pthread_mutex_unlock(&uruk_mu);
@@ -134,9 +135,11 @@ static void uruk_route_expose(UrukRoute* rt, const char* name) {
     rt->exposed = ne;
     rt->exposed[rt->nexposed++] = copy;
     copy = 0;
+    added = 1;
   }
   pthread_mutex_unlock(&uruk_mu);
   free(copy);
+  if (added) uruk_sup_state_touch();
 }
 /* `action` — handler → : expose the label to the browser as an
    authenticated POST action, under its own (last) name. The exposure
@@ -173,6 +176,7 @@ static void op_uruk_action(Ctx* cx) {
   pthread_mutex_lock(&uruk_mu);
   uruk_actions[uruk_nactions++] = a;
   pthread_mutex_unlock(&uruk_mu);
+  uruk_sup_state_touch();
 }
 
 /* ================= matching ================= */
@@ -970,9 +974,68 @@ static UrukResp* uruk_job_cancel_end(UrukHttpReq* q, long long id) {
    (jobs.c frames them) until the client goes away. `Last-Event-ID` (the
    event id the client last saw) resumes from the ledger's history: the
    ids are durable with the events. */
+static int uruk_stream_path_status(UrukHttpReq* q, long long uid) {
+  char* page = uruk_query_param(q, "__path");
+  if (!page || !*page) { free(page); return 0; }
+  char* vals[16];
+  int nv = 0;
+  UrukRoute* rt = uruk_route_match(page, vals, &nv);
+  if (!rt) {
+    for (int i = 0; i < nv; i++) free(vals[i]);
+    free(page);
+    return 404;
+  }
+  if (rt->is_public) {
+    for (int i = 0; i < nv; i++) free(vals[i]);
+    free(page);
+    return 0;
+  }
+  int captures = 0;
+  for (int i = 0; i < rt->nsegs; i++) captures += rt->segs[i][0] == ':';
+  if (!captures) {
+    for (int i = 0; i < nv; i++) free(vals[i]);
+    free(page);
+    return 0;
+  }
+  char* sid = uruk_cookie(q, "uruk_sid");
+  UrukSession* session = uruk_session_get(sid);
+  free(sid);
+  int allowed = 0;
+  if (session) {
+    UrukSeen seen[URUK_SESSION_SEEN];
+    int n = 0;
+    pthread_mutex_lock(&uruk_mu);
+    n = session->nseen;
+    memcpy(seen, session->seen, sizeof(seen));
+    pthread_mutex_unlock(&uruk_mu);
+    int vi = 0;
+    for (int k = 0; k < rt->nsegs && !allowed; k++) {
+      if (rt->segs[k][0] != ':') continue;
+      const char* text = vals[vi++];
+      if (!text || !*text) continue;
+      char* end = 0;
+      errno = 0;
+      long long id = strtoll(text, &end, 10);
+      if (errno || end == text || *end) continue;
+      for (int i = 0; i < n; i++) {
+        if (seen[i].id != id) continue;
+        UrukRowInfo info;
+        uruk_row_info(seen[i].m, id, &info);
+        if (!info.exists || !seen[i].m->has_owner || info.owner == uid) { allowed = 1; break; }
+      }
+    }
+    uruk_session_unref(session);
+  }
+  for (int i = 0; i < nv; i++) free(vals[i]);
+  free(page);
+  return allowed ? 0 : 403;
+}
+
 static UrukResp* uruk_stream_resp(UrukHttpReq* q) {
   long long uid = uruk_session_uid(q);
   if (!uid) return uruk_json_error(401, "sign in first");
+  int path_status = uruk_stream_path_status(q, uid);
+  if (path_status) return uruk_json_error(path_status, path_status == 404 ? "the event page does not exist" : "the event subscription is not authorized for this page");
   UrukResp* r = uruk_resp_new(200, "text/event-stream; charset=utf-8");
   r->stream = 1;
   r->stream_uid = uid;

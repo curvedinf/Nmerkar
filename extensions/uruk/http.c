@@ -34,6 +34,8 @@ static UrukResp* uruk_handle_safely(UrukHttpReq* q); /* page.c */
 static int uruk_sup_wanted(UrukHttpReq* q);
 static UrukResp* uruk_supervised_handle(UrukHttpReq* q);
 static int uruk_sup_enabled(void);
+static void uruk_sup_pool_start(void);
+static void uruk_sup_pool_stop(void);
 
 #define URUK_MAX_HEADER (64u * 1024u)
 #define URUK_MAX_BODY (8u * 1024u * 1024u)
@@ -428,6 +430,7 @@ static void op_uruk_serve(Ctx* cx) {
   /* from here on, routes and models are the deployment's: a handler may
      only expose actions */
   uruk_serving = 1;
+  uruk_sup_pool_start();
   while (!uruk_shutdown) {
     struct pollfd p = { fd, POLLIN, 0 };
     int n = poll(&p, 1, 200);
@@ -462,6 +465,7 @@ static void op_uruk_serve(Ctx* cx) {
   close(fd);
   uruk_listen_fd = -1;
   /* the pools finish the claims they hold, then stop; the ledger closes */
+  uruk_sup_pool_stop();
   uruk_jobs_stop();
   uruk_log("stopped after %ld request(s), %ld failure(s)", (long)uruk_requests, (long)uruk_failures);
   pushi(cx, 0);

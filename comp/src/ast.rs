@@ -251,6 +251,10 @@ pub struct UrukAction {
     /// The model field that constrains each parameter, when a write makes
     /// that relationship visible to the host (`Note.text`, for example).
     pub param_fields: Vec<Option<String>>,
+    /// Callable labels and saved-Weave task labels this action may submit.
+    /// Empty means no statically known grant; the host fails closed for a
+    /// staged job when the action has no matching entry.
+    pub jobs: Vec<String>,
     /// The component that exposes it (its handler label's pc; 0 = the
     /// top-level flow, which may not expose one).
     pub comp: usize,

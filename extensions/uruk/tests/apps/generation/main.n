@@ -1,0 +1,33 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 s0!
+0 work!
+"/notes/:id" editor page
+"/api/note/:id" note api
+ret serve
+slowdue:
+  now s0 2500000000 add lt
+  work loose and
+  ret
+slowstep: ret
+checkNote: n!
+  n work!
+  n answer!
+  now s0!
+  work slowdue slowstep while
+  consume
+  ret answer
+"check" checkNote worker
+editor: id!
+  id "Note.text" read text! show
+  text length checkNote "default" on job issues! show
+  updateText action
+  "<form onSubmit={updateText}><textarea name='draft'>{text}</textarea></form><output pending='Checking…'>Issues · {issues}</output>"
+  ret html
+updateText: id! draft!
+  id "Note.text" draft write
+  draft length checkNote "default" on job consume
+  ret
+note: id!
+  id "Note.text" read text! show
+  ret

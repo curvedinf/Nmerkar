@@ -1,0 +1,7 @@
+use "uruk"
+"/x" h page
+ret serve
+h:
+  1 n! show
+  n 1 add consume
+  "<p>ok</p>" ret html

@@ -7,7 +7,7 @@ use crate::front::scope::index;
 use crate::parse::helper_effect;
 use crate::diag::Diagnostic;
 use crate::user_diag;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------- strictness: strict / loose (v14.1) ----------------
 //
@@ -160,13 +160,71 @@ fn strict_err(op: &str, what: &str, prov: &[String], line: u32, edges: &WeaveEdg
     )
 }
 
+/// The callable immediately before a Uruk registration or submission.  The
+/// scan is deliberately small: it recognizes a direct label and an `on`
+/// target (`label pool on ... job`), but never guesses through an arbitrary
+/// computation.  Saved-Weave tasks are collected separately from the IR.
+fn uruk_label_before(p: &Program, i: usize) -> Option<usize> {
+    let mut j = i;
+    for _ in 0..6 {
+        if j == 0 { break; }
+        j -= 1;
+        match &p.ins[j].op {
+            Ins::PushAddr(label) => return p.labels.get(label).copied(),
+            Ins::PushS(_) | Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => {}
+            Ins::Simple(h) if *h == "op_uruk_on" || *h == "op_uruk_public" => {}
+            _ => break,
+        }
+    }
+    None
+}
+
+/// External values are strict at Uruk's trust boundaries.  `params` contains
+/// route/action/worker entry labels; `results` additionally contains labels
+/// whose return value crosses a worker or saved-Weave boundary.  Dynamic fn
+/// cells remain for the host's runtime schema checks.
+fn uruk_boundaries(p: &Program) -> (HashSet<usize>, HashSet<usize>) {
+    let mut params = HashSet::new();
+    let mut results = HashSet::new();
+    for (i, r) in p.ins.iter().enumerate() {
+        if let Ins::Simple(h) = &r.op {
+            let entry = matches!(*h,
+                "op_uruk_page" | "op_uruk_api" | "op_uruk_action" |
+                "op_uruk_worker" | "op_uruk_on" | "op_uruk_job" | "op_uruk_every");
+            if entry {
+                if let Some(pc) = uruk_label_before(p, i) {
+                    params.insert(pc);
+                    if matches!(*h, "op_uruk_worker" | "op_uruk_on" | "op_uruk_job" | "op_uruk_every") {
+                        results.insert(pc);
+                    }
+                }
+            }
+        }
+        if let Ins::Weave(tasks) = &r.op {
+            for t in tasks {
+                params.insert(t.pc);
+                results.insert(t.pc);
+            }
+        }
+        if let Some(tasks) = &r.weave {
+            for t in tasks {
+                params.insert(t.pc);
+                results.insert(t.pc);
+            }
+        }
+    }
+    (params, results)
+}
+
 /// Post-merge pass: propagate compile-time strictness, reject implicit
 /// coercion of strict values, then erase the STRICT/LOOSE markers (the feature
 /// is purely static — no runtime representation).
 pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
-    if !p.ops().any(|i| matches!(i, Ins::Strict)) {
+    let uruk = p.ops().any(|i| matches!(i, Ins::Simple(h) if h.starts_with("op_uruk_")));
+    if !uruk && !p.ops().any(|i| matches!(i, Ins::Strict)) {
         return Ok(()); // nothing strict anywhere: no analysis, no behavior change
     }
+    let (uruk_params, uruk_results) = if uruk { uruk_boundaries(p) } else { (HashSet::new(), HashSet::new()) };
     let dbg = std::env::var("NK_DEBUG_STRICT").is_ok();
     index(p); // the stored body ids are what this pass reads
     let mut label_pcs: Vec<usize> = p.labels.values().copied().collect();
@@ -270,11 +328,80 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
     };
     // var key → (producing task, consuming task) for the diagnostics
     let mut edge_note: WeaveEdges = HashMap::new();
+    if uruk {
+        // Seed provenance before the first body walk.  With Uruk's implicit
+        // boundary taint there may be no marker change to force a second
+        // round, but the diagnostic still has to name both task labels.
+        let mut note_tasks = |tasks: &[WeaveMeta]| {
+            for t in tasks {
+                for (k, &j) in t.inputs.iter().enumerate() {
+                    if let Some(prod) = tasks.get(j) {
+                        edge_note.insert(
+                            task_param_key(t.pc, k, t.inputs.len()),
+                            (disp_label(prod.pc), disp_label(t.pc)),
+                        );
+                    }
+                }
+            }
+        };
+        for r in &p.ins {
+            if let Ins::Weave(tasks) = &r.op { note_tasks(tasks); }
+            if let Some(tasks) = &r.weave { note_tasks(tasks); }
+        }
+    }
+
+    // A named value published by `show` is a client boundary even when its
+    // producer was a literal or a local computation.  Remember its variable
+    // key so the store itself carries the strict marker into later uses.
+    let mut public_vars: HashSet<String> = HashSet::new();
+    if uruk {
+        for (i, r) in p.ins.iter().enumerate() {
+            if !matches!(&r.op, Ins::Simple(h) if *h == "op_uruk_show") { continue; }
+            let mut j = i;
+            let mut found_name = false;
+            while j > 0 {
+                j -= 1;
+                match &p.ins[j].op {
+                    Ins::PushS(_) => { found_name = true; break; }
+                    Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => {}
+                    _ => break,
+                }
+            }
+            if !found_name { continue; }
+            while j > 0 {
+                j -= 1;
+                match &p.ins[j].op {
+                    Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => {}
+                    _ => break,
+                }
+            }
+            let key = match p.ins[j].op.clone() {
+                Ins::LocalSetI(id) | Ins::LocalGetI(id) => Some(local_key(j, id)),
+                Ins::LocalSet(name) | Ins::LocalGet(name) => Some(format!("L{}:{}", p.ins[j].body, name)),
+                Ins::SetV(name) | Ins::GetV(name) => Some(format!("S:{}", name)),
+                _ => None,
+            };
+            if let Some(key) = key { public_vars.insert(key); }
+        }
+    }
 
     // fixpoint summaries (monotone: bits only ever turn on)
     let mut param_taint: HashMap<(usize, usize), bool> = HashMap::new(); // (label pc, param idx)
     let mut ret_region: HashMap<usize, bool> = HashMap::new(); // label pc -> its own rets
     let mut ret_body: HashMap<usize, bool> = HashMap::new(); // body owner pc -> any ret in body
+    // Uruk's host and scheduler are typed adapters: their incoming values
+    // start strict, and worker/task results start strict when delivered to
+    // another task or to the host.  This is scoped to Uruk programs; ordinary
+    // Nmerkar keeps its explicit-marker behavior.
+    for &pc in &uruk_params {
+        let n = task_ins.get(&pc).copied().unwrap_or_else(|| p.param_count(pc));
+        for k in 0..n { param_taint.insert((pc, k), true); }
+    }
+    for &pc in &uruk_results {
+        ret_region.insert(pc, true);
+        ret_body.insert(pc, true);
+        if let Some(ins) = p.ins.get(pc) { ret_body.insert(ins.body, true); }
+    }
     let taint_param = |tp: usize,
                            k: usize,
                            param_taint: &mut HashMap<(usize, usize), bool>|
@@ -374,6 +501,10 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                     }
                     let eff = if h == "op_fmt" {
                         fmt_site_effect(p, i)
+                    } else if h == "op_uruk_show" {
+                        // `push-source-name` adds the public name above the
+                        // value; both operands are consumed by `show`.
+                        Some((2, 0))
                     } else {
                         helper_effect(h)
                     };
@@ -387,7 +518,12 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                                 continue;
                             }
                             let ops: Vec<SEntry> = s.split_off(s.len() - pops as usize);
-                            let val_strict = ops.iter().any(|e| e.strict && !e.addr);
+                            let boundary_value = match h {
+                                "op_uruk_input" | "op_uruk_read" | "op_uruk_result" | "op_uruk_me" => true,
+                                "op_uruk_show" => ops.first().map(|e| !e.addr).unwrap_or(false),
+                                _ => false,
+                            };
+                            let val_strict = boundary_value || ops.iter().any(|e| e.strict && !e.addr);
                             let mut provs: Vec<String> = Vec::new();
                             for e in &ops {
                                 if !e.addr {
@@ -637,8 +773,9 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                         // guarded param pop: consumes one incoming cell
                         match stack.as_mut() {
                             Some(s) => match s.pop() {
-                                Some(e) => {
-                                    if e.strict {
+                                Some(mut e) => {
+                                    if e.strict || public_vars.contains(&key) {
+                                        e.strict = true;
                                         vars.insert(key, true);
                                     } else {
                                         vars.remove(&key);
@@ -652,7 +789,8 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                         // v15.1: shared stores pass through — the value stays
                         // on the abstract stack (peek, taint, leave)
                         if let Some(top) = s.last_mut() {
-                            if top.strict {
+                            if top.strict || public_vars.contains(&key) {
+                                top.strict = true;
                                 vars.insert(key.clone(), true);
                             } else {
                                 vars.remove(&key);
@@ -676,8 +814,9 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                         // guarded param pop: consumes one incoming cell
                         match stack.as_mut() {
                             Some(s) => match s.pop() {
-                                Some(e) => {
-                                    if e.strict {
+                                Some(mut e) => {
+                                    if e.strict || public_vars.contains(&key) {
+                                        e.strict = true;
                                         vars.insert(key, true);
                                     } else {
                                         vars.remove(&key);
@@ -689,7 +828,8 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                         }
                     } else if let Some(s) = stack.as_mut() {
                         if let Some(top) = s.last_mut() {
-                            if top.strict {
+                            if top.strict || public_vars.contains(&key) {
+                                top.strict = true;
                                 vars.insert(key.clone(), true);
                             } else {
                                 vars.remove(&key);
@@ -711,7 +851,8 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                     let key = format!("L{}:{}", p.ins[i].body, n);
                     if let Some(s) = stack.as_mut() {
                         if let Some(top) = s.last_mut() {
-                            if top.strict {
+                            if top.strict || public_vars.contains(&key) {
+                                top.strict = true;
                                 vars.insert(key.clone(), true);
                             } else {
                                 vars.remove(&key);

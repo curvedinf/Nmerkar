@@ -2152,6 +2152,15 @@ parameter/result schemas and optional integer bounds; known action types are
 validated for legacy and versioned requests alike. Standalone dynamic values
 remain subject to runtime validation.
 
+For Uruk programs, registered route, action, worker, and saved-Weave entry
+parameters start strict, and worker/task results start strict when delivered
+across a boundary. `input`, model/worker `read`, ticket `result`, `me`, and
+named values published by `show` also enter strict. A coercing operation in
+one of those contexts requires an explicit `loose` conversion (and usually a
+following `strict` for the result); dynamic fn cells remain subject to the
+host's runtime schemas. The same strictness analysis runs before native and
+JavaScript code generation, and saved-Weave diagnostics name both task labels.
+
 The compiler's `uruk` pass records a build plan for Uruk programs and emits
 `uf_uruk_ltab`, a name/arity/code-address table used by template calls into
 application labels. Structural route/model/action checks and statically

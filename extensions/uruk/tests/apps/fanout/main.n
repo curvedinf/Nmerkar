@@ -7,7 +7,7 @@ slowstep: ret
 wslow: n!
   now s0!
   slowdue slowstep while
-  ret n 2 mul
+  ret n loose 2 mul strict
 "double" wslow worker
 
 weave

@@ -19,7 +19,7 @@ weave
   checked: source!
     ret source "string" read
   total: checked!
-    ret checked 1 add
+    ret checked loose 1 add strict
 save stringweave!
 ret serve
 

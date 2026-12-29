@@ -1,0 +1,6 @@
+use "uruk"
+"/x/:id" h page
+ret serve
+h: id!
+  id 1 add consume
+  "<p>ok</p>" ret html

@@ -1,0 +1,9 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+"/x/:id" h page
+ret serve
+h: id!
+  put action
+  "<form onSubmit={put}><input name='draft'></form>" ret html
+put: id! draft!
+  ret draft 1 add

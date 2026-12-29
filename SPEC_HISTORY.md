@@ -52,6 +52,11 @@ new semantics or performance) are listed under the commit that made them.
   context, URL-encoded form values receive the same host-side schema checks,
   and ticket results are checked against their producing schemas. Numeric
   strings in arbitrary JSON payloads remain invalid.
+- **Uruk boundary strictness**: registered route/action/worker parameters,
+  worker and saved-Weave results, host-produced values, and named `show`
+  bindings start strict by default. Coercing operations require explicit
+  `loose` handling; native and JavaScript strict diagnostics and Weave edge
+  provenance are covered by `strict_boundaries.sh`.
 - **Uruk CLI and client modules**: `nk uruk dev/build/explain/test` are
   implemented, with cached native builds, disposable-ledger smoke tests, and
   callable `.client.js` exports for reachable pure helpers.

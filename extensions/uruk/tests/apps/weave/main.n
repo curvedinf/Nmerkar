@@ -19,11 +19,11 @@ use "uruk"
 ; a worker owns the resources for the operations registered in its pool
 ; (here: plain counting); `read` invokes one with the input as its argument
 spellcount: text!
-  ret text "a" split length 1 sub
+  ret text loose "a" split length 1 sub strict
 gramcount: text!
-  ret text "b" split length 1 sub
+  ret text loose "b" split length 1 sub strict
 wdouble: n!
-  ret n 2 mul
+  ret n loose 2 mul strict
 "spelling" spellcount worker
 "grammar" gramcount worker
 "double" wdouble worker
@@ -39,7 +39,7 @@ weave
   grammar: source!
     ret source "grammar" read
   total: spelling! grammar!
-    ret spelling grammar add
+    ret spelling loose grammar loose add strict
 save proofread!
 
 ; ---- fanout: one worker call per element of the input's list ----
@@ -53,9 +53,9 @@ save batch!
 ; ---- two terminals: no single result to publish ----
 weave
   one:
-    ret input 1 add
+    ret input loose 1 add strict
   two:
-    ret input 2 add
+    ret input loose 2 add strict
 save splitw!
 
 ; ---- a flaky middle step with a dependent: bounded retries carry the graph ----
@@ -65,9 +65,9 @@ weave
   flaky: src!
     tries++ consume
     tries 2 gt check
-    ret src 10 add
+    ret src loose 10 add strict
   fout: flaky!
-    ret flaky 1 add
+    ret flaky loose 1 add strict
 save flakyweave!
 
 ; ---- a slow two-step chain: recovery must feed step 2 from the ledger ----
@@ -80,7 +80,7 @@ weave
   cstep2: cstep1!
     now s0!
     slowdue slowstep while
-    ret cstep1 5 add
+    ret cstep1 loose 5 add strict
 save chain!
 
 ; ---- the action's follow-up weave: staged with the write, runs on commit ----

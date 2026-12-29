@@ -1,0 +1,8 @@
+use "uruk"
+weave
+  source:
+    ret input
+  consumer: source!
+    ret source 1 add
+save w!
+ret serve

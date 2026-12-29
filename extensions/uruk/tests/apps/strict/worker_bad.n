@@ -1,0 +1,5 @@
+use "uruk"
+"work" work worker
+ret serve
+work: text!
+  ret text 1 add

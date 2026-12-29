@@ -1,0 +1,19 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+"/x/:id" h page
+ret serve
+h: id!
+  put action
+  "<form onSubmit={put}><input name='draft'></form>" ret html
+put: id! draft!
+  id loose 1 add strict consume
+  ret draft loose 1 add strict
+work: text!
+  ret text loose 1 add strict
+"work" work worker
+weave
+  source:
+    ret input
+  total: source!
+    ret source loose 1 add strict
+save w!

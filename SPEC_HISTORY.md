@@ -13,8 +13,8 @@ new semantics or performance) are listed under the commit that made them.
   ledger with per-task Weave dependencies, fanout collection, worker leases,
   retries, schedules, cancellation, name recovery, and SSE replay. Tickets
   support both postfix operations and receiver-method syntax through the
-  runtime's extension-send fallback. Fanout currently uses one lease for the
-  whole collection.
+  runtime's extension-send fallback. Fanout uses independently leased item
+  steps and a durable coordinator.
 - **Uruk build plan**: the compiler records Uruk route/model/action/template
   information and emits `uf_uruk_ltab` for application-label calls from
   templates. The native label lookup now consumes that table.
@@ -47,6 +47,11 @@ new semantics or performance) are listed under the commit that made them.
   collects their ordered results, releases dependents, and recovers after a
   host kill; empty inputs complete with `[]`. `fanout.sh` covers recovery and
   item metadata in both host modes.
+- **Uruk typed browser and form boundaries**: hydration carries action
+  parameter schemas, numeric controls are decoded only in their control
+  context, URL-encoded form values receive the same host-side schema checks,
+  and ticket results are checked against their producing schemas. Numeric
+  strings in arbitrary JSON payloads remain invalid.
 - **Uruk CLI and client modules**: `nk uruk dev/build/explain/test` are
   implemented, with cached native builds, disposable-ledger smoke tests, and
   callable `.client.js` exports for reachable pure helpers.

@@ -2161,10 +2161,15 @@ mismatches — are compile-time diagnostics. Dynamic registrations still require
 dev/build/explain/test` commands are implemented; builds also emit a
 `.client.js` module containing only reachable pure helpers and a `.uruk.json`
 deployment manifest with the pure policy, routes, models, actions, parameter
-types, and supervisor flag. `nk uruk test` currently provides the disposable
-host smoke test; the complete proposal acceptance table still needs to be
-wired into that command. Complete contracts for every dynamic case remain
-implementation work.
+types, and supervisor flag. Hydration also carries each exposed action's
+browser-parameter names and types. Numeric and Boolean form controls are
+decoded only when they arrive as URL-encoded form fields; arbitrary JSON
+payloads keep their JSON types, so a numeric string in a typed integer field
+is rejected. Ticket `result` and `show` validate the delivered value against
+the producing label's schema, including each element of a fanout result.
+`nk uruk test` currently provides the disposable host smoke test; the
+complete proposal acceptance table still needs to be wired into that command.
+Complete contracts for every dynamic case remain implementation work.
 
 Fanout coordinators are expanded exactly once into durable child steps with
 `fanout_parent` and `item_index`. Each child has its own lease, retry, and

@@ -586,17 +586,62 @@ static char* uruk_hydration(UrukTpl* t) {
   }
   uruk_buf_puts(&b, "},\"actions\":[");
   UrukRoute* rt = r->route;
+  char** exposed = 0;
+  int nexposed = 0;
   if (rt) {
     pthread_mutex_lock(&uruk_mu);
-    for (int i = 0; i < rt->nexposed; i++) {
-      char* qn = uruk_json_quote(rt->exposed[i]);
+    nexposed = rt->nexposed;
+    pthread_mutex_unlock(&uruk_mu);
+    exposed = (char**)calloc((size_t)(nexposed ? nexposed : 1), sizeof(*exposed));
+    if (!exposed) die("uruk: out of memory");
+    pthread_mutex_lock(&uruk_mu);
+    int n = rt->nexposed < nexposed ? rt->nexposed : nexposed;
+    for (int i = 0; i < n; i++) {
+      exposed[i] = uruk_dupn(rt->exposed[i], strlen(rt->exposed[i]));
+      if (!exposed[i]) {
+        pthread_mutex_unlock(&uruk_mu);
+        for (int j = 0; j < i; j++) free(exposed[j]);
+        free(exposed);
+        die("uruk: out of memory");
+      }
+    }
+    pthread_mutex_unlock(&uruk_mu);
+    nexposed = n;
+    for (int i = 0; i < nexposed; i++) {
+      char* qn = uruk_json_quote(exposed[i]);
       uruk_buf_puts(&b, i ? "," : "");
       uruk_buf_puts(&b, qn);
       free(qn);
     }
-    pthread_mutex_unlock(&uruk_mu);
   }
-  uruk_buf_puts(&b, "],\"exprs\":[");
+  uruk_buf_puts(&b, "],\"actionSchemas\":{");
+#ifdef UF_URUK_HAS_CONTRACTS
+  if (rt) {
+    int captures = 0, first = 1;
+    for (int k = 0; k < rt->nsegs; k++) captures += rt->segs[k][0] == ':';
+    for (int i = 0; i < nexposed; i++) {
+      const UrukActionContract* ac = uruk_action_contract(exposed[i]);
+      if (!ac) continue;
+      if (!first) uruk_buf_puts(&b, ",");
+      first = 0;
+      char* qn = uruk_json_quote(exposed[i]);
+      uruk_buf_printf(&b, "%s:[", qn);
+      free(qn);
+      long start = captures < ac->n ? captures : ac->n;
+      for (long j = start; j < ac->n; j++) {
+        if (j > start) uruk_buf_puts(&b, ",");
+        char* pn = uruk_json_quote(ac->params[j] ? ac->params[j] : "");
+        char* tn = ac->types[j] ? uruk_json_quote(ac->types[j]) : uruk_strdup("null");
+        uruk_buf_printf(&b, "{\"name\":%s,\"type\":%s}", pn, tn);
+        free(pn); free(tn);
+      }
+      uruk_buf_puts(&b, "]");
+    }
+  }
+#endif
+  for (int i = 0; i < nexposed; i++) free(exposed[i]);
+  free(exposed);
+  uruk_buf_puts(&b, "},\"exprs\":[");
   for (int i = 0; i < t->nexprs; i++) {
     char* qe = uruk_json_quote(t->exprs[i]);
     uruk_buf_puts(&b, i ? "," : "");

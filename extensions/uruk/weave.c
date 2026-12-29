@@ -689,6 +689,16 @@ static void uruk_run_weave_claimed(UrukClaimed* c) {
     goto finish;
   }
   if (c->fanout_parent > 0) uruk_work.frozen = args;
+  char schema_err[512];
+  if (c->fanout_parent > 0) {
+    if (!uruk_validate_item_arg(c->label, args, schema_err, sizeof(schema_err))) {
+      error = uruk_strdup(schema_err);
+      goto finish;
+    }
+  } else if (c->fanout <= 1 && !uruk_validate_args(c->label, args, schema_err, sizeof(schema_err))) {
+    error = uruk_strdup(schema_err);
+    goto finish;
+  }
   if (c->fanout > 1) {
     Dyn* items = uruk_as_list(args);
     if (!items) { error = uruk_strdup("weave: fanout input must be a list"); goto finish; }

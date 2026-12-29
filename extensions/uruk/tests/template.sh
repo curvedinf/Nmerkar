@@ -106,7 +106,7 @@ has "{{ and }} are the braces themselves" '<p>{literal} and } braces</p>' "$P"
 has "a textarea holds escaped text and is marked, not wrapped" '<textarea name="n" data-uruk-t="0">Ann</textarea>' "$P"
 has "an option likewise" '<option data-uruk-t="0">Ann</option>' "$P"
 has "a title likewise" '<title data-uruk-t="0">Ann</title>' "$P"
-has "a script keeps its braces" '<script>if (a < b) { x = 1; }</script>' "$P"
+has "a script keeps its braces" '<script>if (1 < 2) { window.__templateRaw = 1; }</script>' "$P"
 has "a comment keeps its braces" '<!-- {comment} -->' "$P"
 has "the form's binding is data" '<form data-uruk-ev="[[&quot;submit&quot;,&quot;saveItem&quot;]]">' "$P"
 has "an explicit call binds by the action's name, with its arguments (a single-quoted attribute, as the template is a string)" '<button data-uruk-ev="[[&quot;click&quot;,&quot;saveItem(name, n, price, ok)&quot;]]">Put explicitly</button>' "$P"
@@ -146,6 +146,28 @@ R=$(curl -s -b "$C" -w ' [%{http_code}]' "$BASE/dapi")
 check '{"ok":false,"error":"the handler failed"} [500]' "an endpoint handler likewise" "$R"
 has "…and its message too" "handler main:dieapi failed /dapi with 500: REM: division by zero" "$(grep 'main:dieapi' "$T/log" | tail -1)"
 check 200 "…and the server serves on" "$(code "$BASE/_uruk/me")"
+
+# ---- 4. schema-directed form decoding at the host ----
+FORM_CSRF=$(csrf_of "$(get -b "$C" "$BASE/t/1")")
+FORM_R=$(curl -s -b "$C" -H "X-Uruk-CSRF: $FORM_CSRF" -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data 'name=Ann&n=4&price=2.75&ok=on' -w ' [%{http_code}]' \
+  "$BASE/_uruk/action/saveItem?__path=/t/1")
+has "a URL-encoded numeric and Boolean form is decoded by the host" '"ok":true' "$FORM_R"
+check 200 "the decoded form action commits" "$(printf '%s' "$FORM_R" | sed -n 's/.* \[\([0-9]*\)\]/\1/p')"
+P=$(get -b "$C" "$BASE/t/1")
+has "the decoded integer reaches the model" '<span data-uruk-b="1">4</span>' "$P"
+has "the decoded float reaches the model" '<span data-uruk-b="6">2.75</span>' "$P"
+has "the decoded Boolean reaches the model" '<span data-uruk-b="7">yes</span>' "$P"
+BAD_FORM=$(curl -s -b "$C" -H "X-Uruk-CSRF: $FORM_CSRF" -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data 'name=Changed&n=bad&price=2.75&ok=on' -w ' [%{http_code}]' \
+  "$BASE/_uruk/action/saveItem?__path=/t/1")
+check 400 "a malformed URL-encoded integer is refused" "$(printf '%s' "$BAD_FORM" | sed -n 's/.* \[\([0-9]*\)\]/\1/p')"
+P=$(get -b "$C" "$BASE/t/1")
+has "a refused form does not write another field" '<h1><span data-uruk-b="0">Ann</span></h1>' "$P"
+BAD_JSON=$(curl -s -b "$C" -H "X-Uruk-CSRF: $FORM_CSRF" -H 'Content-Type: application/json' \
+  --data '{"name":"Ann","n":"bad","price":2.75,"ok":true,"__order":["name","n","price","ok"]}' -w ' [%{http_code}]' \
+  "$BASE/_uruk/action/saveItem?__path=/t/1")
+check 400 "a numeric string in a typed JSON payload is still refused" "$(printf '%s' "$BAD_JSON" | sed -n 's/.* \[\([0-9]*\)\]/\1/p')"
 
 stop_server
 wait $SRV 2>/dev/null

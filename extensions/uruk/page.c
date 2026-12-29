@@ -608,6 +608,40 @@ static const char* uruk_contract_field(const char* action, long index) {
   return 0;
 }
 
+#ifdef UF_URUK_HAS_CONTRACTS
+static const UrukActionContract* uruk_action_contract(const char* action) {
+  if (uf_uruk_contracts) {
+    for (long i = 0; i < uf_uruk_contracts_n; i++)
+      if (!strcmp(uf_uruk_contracts[i].name, action)) return &uf_uruk_contracts[i];
+  }
+  return 0;
+}
+#endif
+
+static char* uruk_arg_decode_form(UrukReq* r, int index, const char* expected, Cell* args) {
+  if (!r->http) return 0;
+  const char* ct = uruk_hdr(r->http, "Content-Type");
+  if (!ct || !strcasestr(ct, "application/x-www-form-urlencoded")) return 0;
+  Cell c = args[index];
+  if (!uruk_is_str(c)) return 0;
+  const char* text = uruk_cstr(c);
+  if (!strcmp(expected, "int")) {
+    int64_t value;
+    if (!uruk_i64_decimal(text, &value)) return uruk_fmt("action argument %d expects int, got a malformed form value", index + 1);
+    args[index] = uruk_req_keep(r, uruk_int(value));
+  } else if (!strcmp(expected, "float") || !strcmp(expected, "number")) {
+    char* end = 0;
+    double value = strtod(text, &end);
+    if (end == text || *end || !isfinite(value)) return uruk_fmt("action argument %d expects float, got a malformed form value", index + 1);
+    args[index] = uruk_req_keep(r, uf_mkf(value));
+  } else if (!strcmp(expected, "bool")) {
+    if (!strcmp(text, "true") || !strcmp(text, "on") || !strcmp(text, "1")) args[index] = uruk_req_keep(r, uruk_bool(1));
+    else if (!strcmp(text, "false") || !strcmp(text, "off") || !strcmp(text, "0")) args[index] = uruk_req_keep(r, uruk_bool(0));
+    else return uruk_fmt("action argument %d expects bool, got a malformed form value", index + 1);
+  }
+  return 0;
+}
+
 static int uruk_arg_type_ok(Cell c, const char* expected) {
   if (!strcmp(expected, "int")) return c.tag == T_INT;
   if (!strcmp(expected, "float")) return c.tag == T_FLOAT || c.tag == T_INT;
@@ -697,6 +731,10 @@ static char* uruk_action_args(UrukReq* r, UrukAction* act, int route_args, Cell 
      a versioned contract failure names the action argument instead. */
   for (int i = 0; i < n; i++) {
     const char* expected = uruk_contract_type(act->name, (long)route_args + i);
+    if (expected) {
+      char* decode_bad = uruk_arg_decode_form(r, i, expected, args);
+      if (decode_bad) return decode_bad;
+    }
     if (expected && !uruk_arg_type_ok(args[i], expected)) {
       if (!contract_versioned) {
         const char* field = uruk_contract_field(act->name, (long)route_args + i);

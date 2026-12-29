@@ -387,7 +387,72 @@ try {
     }
   }
 
-  // 10. exact int64 transport through the real browser runtime
+  // 10. typed browser boundaries: schemas, numeric decoding, and forged input
+  if (!existsSync(NKBIN)) {
+    console.log('  skipped the typed-boundary fixture — no compiler at ' + NKBIN);
+  } else {
+    let numeric = null;
+    try {
+      numeric = await startApp('template');
+      await open(cdp, '/t/1', numeric.base);
+      await page('(() => { document.querySelector("input[name=user]").value = "alice"; document.forms[0].submit(); return 1; })()');
+      for (let i = 0; i < 100 && (await page('location.pathname').catch(() => '')) !== '/t/1'; i++) await sleep(50);
+      for (let i = 0; i < 100 && !(await page('!!window.uruk').catch(() => false)); i++) await sleep(50);
+      check('the hydration block carries action parameter schemas', [
+        { name: 'name', type: 'str' }, { name: 'n', type: 'int' },
+        { name: 'price', type: 'float' }, { name: 'ok', type: 'bool' },
+      ], await page('uruk.data.actionSchemas.saveItem'));
+      await page(`window.__numPosts = []; (() => {
+        const original = window.fetch;
+        window.fetch = function (url, options) {
+          if (options && options.method === 'POST') window.__numPosts.push(options.body);
+          return original.apply(this, arguments);
+        };
+      })(); 1`);
+      await page(`(() => {
+        document.querySelector("input[name=n]").value = "4";
+        document.querySelector("input[name=price]").value = "2.75";
+        document.querySelector("input[name=ok]").checked = true;
+        document.querySelector("form").requestSubmit();
+        return 1;
+      })()`);
+      for (let i = 0; i < 100 && (await page('__numPosts.length')) === 0; i++) await sleep(50);
+      check('a valid numeric form sends one request', 1, await page('__numPosts.length'));
+      check('numeric controls are decoded to numbers and Boolean', ['number', 4, 'number', 2.75, true, 'Ann'], await page(`(() => {
+        const b = JSON.parse(__numPosts[0]);
+        return [typeof b.n, b.n, typeof b.price, b.price, b.ok, b.name];
+      })()`));
+      const beforeInvalid = await page('__numPosts.length');
+      const invalid = await page(`(async () => {
+        try { await uruk.action('saveItem', { name: 'Ann', n: 'bad', price: 2.5, ok: true }); return 'resolved'; }
+        catch (e) { return e.message; }
+      })()`);
+      check('malformed numeric input is rejected locally', true, /expected integer/.test(invalid));
+      check('a local decoder failure sends no request', beforeInvalid, await page('__numPosts.length'));
+      const typedString = await page(`(async () => {
+        try { await uruk.action('saveItem', { name: 'Ann', n: '4', price: 2.5, ok: true }); return 'resolved'; }
+        catch (e) { return e.message; }
+      })()`);
+      check('a numeric string outside a control is not coerced', true, /expected integer/.test(typedString));
+      check('the typed-string failure also sends no request', beforeInvalid, await page('__numPosts.length'));
+      const forged = await page(`fetch('/_uruk/action/saveItem?__path=%2Ft%2F1', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Uruk-CSRF': uruk.data.csrf },
+        body: JSON.stringify({ __args: ['Ann', 'bad', 2.5, true], __contract: 1 })
+      }).then((r) => r.status)`);
+      check('a forged numeric string is rejected by the host', 400, forged);
+    } catch (e) {
+      bad('the typed browser boundary journey ran to the end', String(e && e.message || e).slice(0, 300));
+    } finally {
+      if (numeric) {
+        const log = numeric.log();
+        await numeric.stop();
+        if (/signal 11|Segmentation|failed in the host/.test(log)) bad('the numeric fixture server stayed healthy', log.slice(0, 120));
+      }
+    }
+  }
+
+  // 11. exact int64 transport through the real browser runtime
   if (!existsSync(NKBIN)) {
     console.log('  skipped the i64 fixture — no compiler at ' + NKBIN);
   } else {

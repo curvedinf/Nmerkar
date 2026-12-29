@@ -39,6 +39,64 @@
       return item;
     });
   }
+  function actionSchema(name) {
+    return D.actionSchemas && D.actionSchemas[name] ? D.actionSchemas[name] : [];
+  }
+  function decodeBound(value, expected, control) {
+    if (!expected) return value;
+    if (expected === 'str') {
+      if (typeof value !== 'string') throw new Error('uruk: expected string');
+      return value;
+    }
+    if (expected === 'bool') {
+      if (typeof value === 'boolean') return value;
+      if (control && value === 'true') return true;
+      if (control && value === 'false') return false;
+      throw new Error('uruk: expected Boolean');
+    }
+    if (expected === 'int') {
+      if (typeof value === 'bigint') {
+        if (value < I64_MIN || value > I64_MAX) throw new Error('uruk: int64 out of range');
+        return value;
+      }
+      if (typeof value === 'number') {
+        if (!Number.isSafeInteger(value)) throw new Error('uruk: expected exact integer');
+        return value;
+      }
+      if (!control || typeof value !== 'string' || !/^-?\d+$/.test(value)) throw new Error('uruk: expected integer');
+      if (!BIGINT) {
+        var small = Number(value);
+        if (!Number.isSafeInteger(small)) throw new Error('uruk: integer requires BigInt');
+        return small;
+      }
+      var integer = BIGINT(value);
+      if (integer < I64_MIN || integer > I64_MAX) throw new Error('uruk: int64 out of range');
+      return integer >= SAFE_MIN && integer <= SAFE_MAX ? Number(integer) : integer;
+    }
+    if (expected === 'float' || expected === 'number') {
+      if (control && typeof value === 'string') {
+        if (!/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) throw new Error('uruk: expected number');
+        value = Number(value);
+      }
+      if (typeof value === 'bigint') value = Number(value);
+      if (typeof value !== 'number' || !isFinite(value)) throw new Error('uruk: expected number');
+      return value;
+    }
+    return value;
+  }
+  function decodeActionArgs(name, args, positional, controls) {
+    var schema = actionSchema(name);
+    if (positional) return args.map(function (value, index) {
+      return decodeBound(value, schema[index] && schema[index].type, controls && controls[index]);
+    });
+    var decoded = {};
+    Object.keys(args).forEach(function (key) {
+      var field = null;
+      for (var i = 0; i < schema.length; i++) if (schema[i].name === key) field = schema[i];
+      decoded[key] = decodeBound(args[key], field && field.type, controls && controls[key]);
+    });
+    return decoded;
+  }
   var block = document.getElementById('uruk-data');
   if (!block) return;
   var D;
@@ -69,6 +127,7 @@
      no longer shows leaves nothing stale behind. Action slots (the page's
      exposed actions) keep their own pending and error. */
   function hydrate(d) {
+    if (d && d.actionSchemas) D.actionSchemas = d.actionSchemas;
     var bindings = (d && d.bindings) || {};
     var actions = {};
     var list = (d && d.actions) || [];
@@ -154,13 +213,23 @@
 
   /* ---- actions: authenticated POSTs; the promise resolves once the
      server has committed the change and the page shows it ---- */
-  function post(name, args, positional) {
+  function post(name, args, positional, controls) {
+    var st = slot(name);
+    try {
+      args = decodeActionArgs(name, args, positional, controls);
+    } catch (e) {
+      st.pending = false;
+      st.error = e.message;
+      st.reload = false;
+      emit();
+      document.dispatchEvent(new CustomEvent('uruk:error', { detail: { action: name, error: st.error, status: 400 } }));
+      return Promise.reject(e);
+    }
     /* `args` is an object of named fields (a form) or, with `positional`, a
        list in the action's declared order (an explicit call) */
     var body = positional ? { __args: args } : { __order: Object.keys(args) };
     body.__contract = D.contract || 1;
     if (!positional) Object.keys(args).forEach(function (k) { body[k] = args[k]; });
-    var st = slot(name);
     st.pending = true;
     st.error = null;
     st.reload = false;
@@ -201,8 +270,8 @@
     });
   }
   function call(name, args) {
-    if (args && Array.isArray(args)) return post(name, args, true);
-    return post(name, args || {}, false);
+    if (args && Array.isArray(args)) return post(name, args, true, null);
+    return post(name, args || {}, false, null);
   }
 
   /* ---- an action expression: `name`, `name('lit', 3, $value, $checked, binding)` ---- */
@@ -278,9 +347,15 @@
     var positional = false;
     var sent = null;
     var ownsPending = false;
+    var controls = null;
     if (action.args.length) {
-      /* an explicit call: arguments in the action's declared order */
+      /* an explicit call: arguments in the action's declared order.  Only
+         a numeric control's $value is a form string; a literal or an
+         arbitrary script value keeps its JSON type. */
       args = action.args.map(function (a) { return argValue(a, el); });
+      controls = action.args.map(function (a) {
+        return a === '$value' && (el.type === 'number' || el.type === 'range');
+      });
       positional = true;
     } else if (form && (el.tagName === 'FORM' || el.type === 'submit')) {
       /* while any save of this form is in flight, a new submission of that
@@ -298,7 +373,11 @@
          hold their committed values has nothing to save. */
       sent = snapshot(form);
       if (sent === form.__urukCommitted) return Promise.resolve({ ok: true, skipped: true });
-      fields(form).forEach(function (f) { args[f.name] = valueOf(f); });
+      controls = {};
+      fields(form).forEach(function (f) {
+        args[f.name] = valueOf(f);
+        controls[f.name] = f.type === 'number' || f.type === 'range';
+      });
       form.__urukPending = true;
       ownsPending = true;
     }
@@ -308,7 +387,7 @@
     buttons.forEach(function (b) { b.disabled = true; });
     el.setAttribute('data-uruk-pending', '');
     clearError(el);
-    var p = post(action.name, args, positional).then(function (r) {
+    var p = post(action.name, args, positional, controls).then(function (r) {
       /* what was sent is what was committed — not what the fields hold now */
       if (sent !== null) form.__urukCommitted = sent;
       return r;

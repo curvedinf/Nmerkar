@@ -1129,6 +1129,12 @@ static int uruk_validate_result(const char* label, Cell value, int fanout, char*
   }
   return 1;
 }
+static int uruk_validate_item_arg(const char* label, Cell value, char* err, size_t errn) {
+  UrukSchema s;
+  if (!uruk_schema_for(label, &s) || s.nparams < 1 || !s.params[0]) return 1;
+  return uruk_schema_value(value, s.params[0], 0, 0, 0, 0, err, errn);
+}
+
 static int uruk_validate_args(const char* label, Cell args, char* err, size_t errn) {
   UrukSchema s;
   if (!uruk_schema_for(label, &s) || s.nparams <= 0) return 1;
@@ -1712,6 +1718,31 @@ static void op_uruk_status(Ctx* cx) {
   pushc(cx, uruk_str(UJ_NAME[ji.state]));
   uruk_job_info_free(&ji);
 }
+static int uruk_job_result_label(long long id, char* out, size_t outn, int* fanout) {
+  sqlite3_stmt* q = 0;
+  *fanout = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT label,multi,kind FROM jobs WHERE id=?", -1, &q, 0) != SQLITE_OK) return 0;
+  sqlite3_bind_int64(q, 1, id);
+  if (sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); return 0; }
+  const char* label = (const char*)sqlite3_column_text(q, 0);
+  int multi = sqlite3_column_int(q, 1);
+  int kind = sqlite3_column_int(q, 2);
+  if (multi) { sqlite3_finalize(q); return 0; }
+  if (!kind) {
+    snprintf(out, outn, "%s", label ? label : "");
+    sqlite3_finalize(q);
+    return out[0] != 0;
+  }
+  sqlite3_finalize(q); q = 0;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT label,fanout FROM steps WHERE job_id=? AND terminal=1 ORDER BY seq LIMIT 1", -1, &q, 0) != SQLITE_OK) return 0;
+  sqlite3_bind_int64(q, 1, id);
+  if (sqlite3_step(q) != SQLITE_ROW) { sqlite3_finalize(q); return 0; }
+  snprintf(out, outn, "%s", (const char*)sqlite3_column_text(q, 0) ?: "");
+  *fanout = sqlite3_column_int(q, 1) > 1;
+  sqlite3_finalize(q);
+  return out[0] != 0;
+}
+
 /* `result` — ticket → value: wait (bounded, URUK_JOB_WAIT_MS) for the
    job's result; a failed or cancelled job dies contained, carrying the
    job's message. */
@@ -1735,6 +1766,11 @@ static void op_uruk_result(Ctx* cx) {
       UF_UNPROTECT();
       uruk_job_info_free(&ji);
       if (!ok) uruk_fail("result: the job's result cannot be decoded: %s", uf_die_last());
+      char label[160], why[512];
+      int result_fanout = 0;
+      if (uruk_job_result_label(id, label, sizeof(label), &result_fanout) &&
+          !uruk_validate_result(label, ja.out, result_fanout, why, sizeof(why)))
+        uruk_fail("result: %s", why);
       pushc(cx, ja.out);
       return;
     }
@@ -1880,6 +1916,11 @@ static int uruk_job_show_resolve(UrukReq* r, Ctx* cx, Cell v, UrukBinding* b) {
     UF_UNPROTECT();
     uruk_job_info_free(&ji);
     if (!ok) uruk_fail("show: the job's result cannot be decoded: %s", uf_die_last());
+    char label[160], why[512];
+    int result_fanout = 0;
+    if (uruk_job_result_label(id, label, sizeof(label), &result_fanout) &&
+        !uruk_validate_result(label, ja.out, result_fanout, why, sizeof(why)))
+      uruk_fail("show: %s", why);
     uruk_req_keep(r, ja.out);
     b->v = ja.out;
     b->pending = 0;

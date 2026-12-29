@@ -26,13 +26,13 @@ view: id!
     <p>{{literal}} and }} braces</p>
     <textarea name='n'>{name}</textarea>
     <select><option>{name}</option></select>
-    <script>if (a < b) { x = 1; }</script>
+    <script>if (1 < 2) { window.__templateRaw = 1; }</script>
     <!-- {comment} -->
     <title>{name}</title>
     <form onSubmit={saveItem}>
       <input type='hidden' name='name' value='Ann'>
       <input type='number' name='n' value='3'>
-      <input type='number' name='price' value='2.5'>
+      <input type='number' step='any' name='price' value='2.5'>
       <input type='checkbox' name='ok'>
       <button>Put</button><button onClick='{saveItem(name, n, price, ok)}'>Put explicitly</button></form>
   "

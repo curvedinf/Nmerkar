@@ -847,18 +847,29 @@ fn emit_simple(
                     && (!matches!(*h, "op_and"|"op_or"|"op_xor") || rt == VType::Int) {
                     // Peephole: Int division/modulo by a constant power-of-2
                     // literal. GCC can't strength-reduce idivq→shift inside
-                    // our monolithic function, so we do it ourselves. The
-                    // dividend is non-negative in the overwhelmingly common
-                    // case (loop induction math), so >> matches /.
+                    // our monolithic function, so we do it ourselves. C `/`
+                    // truncates toward zero, while a signed right shift rounds
+                    // negative values down. Keep the fast path for a provably
+                    // non-negative literal; otherwise select the operation at
+                    // runtime so negative dividends retain C semantics.
                     if rt == VType::Int && matches!(*h, "op_div"|"op_rem") {
                         if let Some(shift) = parse_const_pow2(&b.expr) {
-                            if *h == "op_div" {
-                                vpush_cond(&mut *e, &mut *vstack, &mut *vtmp,
-                                    format!("({} >> {})", a.expr, shift), VType::Int, &a.expr, &b.expr);
+                            let dividend = a.expr.clone();
+                            let nonnegative_literal = dividend.trim_end_matches("LL")
+                                .parse::<i64>().map_or(false, |n| n >= 0);
+                            let divisor = 1i64 << shift;
+                            let (div_expr, rem_expr) = if nonnegative_literal {
+                                (format!("({} >> {})", dividend, shift),
+                                 format!("({} & {})", dividend, divisor - 1))
                             } else {
-                                vpush_cond(&mut *e, &mut *vstack, &mut *vtmp,
-                                    format!("({} & {})", a.expr, (1i64 << shift) - 1), VType::Int, &a.expr, &b.expr);
-                            }
+                                (format!("(({} >= 0) ? ({} >> {}) : ({} / {}))",
+                                    dividend, dividend, shift, dividend, divisor),
+                                 format!("(({} >= 0) ? ({} & {}) : ({} % {}))",
+                                    dividend, dividend, divisor - 1, dividend, divisor))
+                            };
+                            let expr = if *h == "op_div" { div_expr } else { rem_expr };
+                            vpush_cond(&mut *e, &mut *vstack, &mut *vtmp,
+                                expr, VType::Int, &a.expr, &b.expr);
                             return;
                         }
                     }

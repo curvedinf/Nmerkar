@@ -9,6 +9,16 @@
 7 2 div	out	3
 7.0 2 div	out	3.5
 7 2 rem	out	1
+-11 2 div	out	-5
+-11 2 rem	out	-1
+-7 2 div	out	-3
+-7 2 rem	out	-1
+-11 a!\na 2 div	out	-5
+-11 a!\na 2 rem	out	-1
+f: n!\n  ret n 2 div\n-11 'f	out	-5
+f: n!\n  ret n 2 rem\n-11 'f	out	-1
+11 2 div	out	5
+11 2 rem	out	1
 2 10 pow	out	1024
 16 sqrt	out	4
 1 2 lt	out	1

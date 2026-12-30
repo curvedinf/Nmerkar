@@ -1,0 +1,43 @@
+{
+  "name": "nmerkar-lang",
+  "displayName": "Nmerkar Language Support",
+  "description": "Syntax highlighting for Nmerkar (.n text and .nd dense encodings)",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "nmerkar",
+    "nk",
+    "dense",
+    "language"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "nmerkar",
+        "aliases": [
+          "Nmerkar",
+          "nmerkar"
+        ],
+        "extensions": [
+          ".n",
+          ".nd"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nmerkar",
+        "scopeName": "source.nmerkar",
+        "path": "./syntaxes/nmerkar.tmLanguage.json"
+      }
+    ]
+  }
+}

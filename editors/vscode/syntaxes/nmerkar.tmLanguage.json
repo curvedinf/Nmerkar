@@ -123,7 +123,7 @@
           "match": "([A-Za-z][A-Za-z0-9_]*)(:)((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)(,?)",
           "captures": {
             "1": {
-              "name": "variable.other.member.nmerkar"
+              "name": "variable.other.member.nmerkar variable.parameter.nmerkar"
             },
             "2": {
               "name": "punctuation.separator.colon.nmerkar"
@@ -204,7 +204,7 @@
               "name": "entity.name.type.nmerkar"
             },
             "3": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "4": {
               "name": "punctuation.definition.label.nmerkar"
@@ -240,7 +240,7 @@
               "name": "keyword.control.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
@@ -251,7 +251,7 @@
               "name": "keyword.control.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
@@ -262,7 +262,7 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "2": {
-              "name": "entity.name.namespace.nmerkar"
+              "name": "entity.name.type.namespace.nmerkar"
             },
             "3": {
               "name": "string.quoted.double.nmerkar"
@@ -271,19 +271,19 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "5": {
-              "name": "support.constant.nmerkar"
+              "name": "constant.language.nmerkar support.constant.nmerkar"
             },
             "6": {
               "name": "keyword.other.directive.nmerkar"
             },
             "7": {
-              "name": "support.constant.capability.nmerkar"
+              "name": "constant.language.nmerkar support.constant.capability.nmerkar"
             },
             "8": {
               "name": "keyword.other.directive.nmerkar"
             },
             "9": {
-              "name": "support.constant.capability.nmerkar"
+              "name": "constant.language.nmerkar support.constant.capability.nmerkar"
             }
           }
         },
@@ -308,7 +308,7 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "3": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "4": {
               "name": "punctuation.section.parens.begin.nmerkar"
@@ -337,7 +337,7 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "3": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "4": {
               "name": "punctuation.section.parens.begin.nmerkar"
@@ -385,7 +385,7 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "3": {
               "name": "punctuation.section.braces.begin.nmerkar"
@@ -399,7 +399,7 @@
               "name": "keyword.other.directive.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "3": {
               "name": "punctuation.section.braces.begin.nmerkar"
@@ -414,7 +414,7 @@
           "match": "(📍)[ \\t]*((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)(\\.)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "entity.name.type.nmerkar"
@@ -423,7 +423,7 @@
               "name": "punctuation.separator.dot.nmerkar"
             },
             "4": {
-              "name": "variable.other.member.nmerkar"
+              "name": "variable.other.member.nmerkar variable.parameter.nmerkar"
             }
           }
         },
@@ -431,7 +431,7 @@
           "match": "(📏)[ \\t]*((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "entity.name.type.nmerkar"
@@ -442,7 +442,7 @@
           "match": "(📦|🎭)[ \\t]*((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "entity.name.type.nmerkar"
@@ -462,7 +462,7 @@
         },
         {
           "match": "[🎭📍📏📦]",
-          "name": "keyword.operator.immediate.nmerkar"
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
         },
         {
           "match": "🔧",
@@ -476,7 +476,7 @@
           "match": "(🚄)[ \\t]*(🔖)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
               "name": "storage.type.function.nmerkar"
@@ -487,7 +487,7 @@
           "match": "(🚄)[ \\t]*([A-Za-z][A-Za-z0-9_]*)(\\.)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
               "name": "variable.other.nmerkar"
@@ -496,7 +496,7 @@
               "name": "punctuation.separator.dot.nmerkar"
             },
             "4": {
-              "name": "entity.name.function.member.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.method.nmerkar"
             }
           }
         },
@@ -504,16 +504,16 @@
           "match": "(🚄)[ \\t]*([A-Za-z][A-Za-z0-9_]*)(:)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
-              "name": "entity.name.namespace.nmerkar"
+              "name": "entity.name.type.namespace.nmerkar"
             },
             "3": {
               "name": "punctuation.separator.colon.nmerkar"
             },
             "4": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
@@ -521,10 +521,10 @@
           "match": "(🚄)[ \\t]*([🌵🌶🌷🌸🌹🌺🌻🌼🌽🌾🌿🍀🍁🍂🍃🍄😯😰😱😲😳😴😵😶😷😸😹😺😻😼😽😿🛏🛐🛑🛒🛠🛡🛣🛤🛩🛫🛬🛳🛴🛵🛶🛸🥁🥂🥃🥇🥈🥉🥊🥋🥐🥑🥒🥓🥔🥕🥖🥗]+)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
@@ -532,10 +532,10 @@
           "match": "(🚄)[ \\t]*([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         }
@@ -547,7 +547,7 @@
           "match": "([🌵🌶🌷🌸🌹🌺🌻🌼🌽🌾🌿🍀🍁🍂🍃🍄😯😰😱😲😳😴😵😶😷😸😹😺😻😼😽😿🛏🛐🛑🛒🛠🛡🛣🛤🛩🛫🛬🛳🛴🛵🛶🛸🥁🥂🥃🥇🥈🥉🥊🥋🥐🥑🥒🥓🥔🥕🥖🥗]+)[ \\t]*(🏷)",
           "captures": {
             "1": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "2": {
               "name": "punctuation.definition.label.nmerkar"
@@ -561,7 +561,7 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.assignment.nmerkar"
+              "name": "keyword.other.assignment.nmerkar"
             }
           }
         },
@@ -572,10 +572,10 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.destructure.nmerkar"
+              "name": "keyword.other.destructure.nmerkar"
             },
             "3": {
-              "name": "variable.other.member.nmerkar"
+              "name": "variable.other.member.nmerkar variable.parameter.nmerkar"
             }
           }
         },
@@ -586,7 +586,7 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.assignment.nmerkar"
+              "name": "keyword.other.assignment.nmerkar"
             }
           }
         },
@@ -623,7 +623,7 @@
     "dense-op-glyphs": {
       "patterns": [
         {
-          "name": "keyword.operator.call.nmerkar",
+          "name": "keyword.other.call.nmerkar",
           "match": "[🚄]"
         },
         {
@@ -635,11 +635,11 @@
           "match": "[🌉🌐😊😏🚆🚍🚔🤙🤞]"
         },
         {
-          "name": "keyword.operator.immediate.nmerkar",
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar",
           "match": "[🌀🌄😅🚇🚊🤗🤘]"
         },
         {
-          "name": "support.function.builtin.nmerkar",
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar",
           "match": "[🌂🌃🌅🌆🌇🌈🌊🌋🌌🌍🌎🌏🌑🌓🌔🌕🌘🌙🌚🌜🌝🌞🌡🌤🌥🌦🌧🌨🌩🌪🌫🌬🌮🌯🌰🌱🌲🌴🍴🎯🐾📊📋🔀🔁🔍🔑🔒🔓🕒😂😄😆😇😈😉😋😌😍😎😑😒😓😔😕😖😗😙😚😝😞😟😠😡😢😣😤😥😦😧😨😩😪😫😬😭😮🚂🚃🚅🚉🚌🚐🚑🚒🚓🚖🚗🚘🚙🚚🚛🚜🚣🚦🚩🚪🚫🚬🚲🚴🚵🚶🚹🚼🚾🚿🛀🛁🛋🛍🤐🤑🤓🤔🤕🤖🤚🤛🤜🤝🤠🤡🤢🤣🤤🤥🤨🤩🤬🤭🤮🤯🤰🤱🤲🤳🤴🤵🤶🤷🤸🤹🤽🥀🥘🥙🥚🥛🥜🥝🥞🧷🧸🪐🪑🪒🪔]"
         }
       ]
@@ -656,7 +656,7 @@
         },
         {
           "match": "[🎭📍📏📦]",
-          "name": "keyword.operator.immediate.nmerkar"
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
         },
         {
           "match": "🔧",
@@ -670,7 +670,7 @@
           "match": "(')(:)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
               "name": "storage.type.function.nmerkar"
@@ -681,7 +681,7 @@
           "match": "(')([A-Za-z][A-Za-z0-9_]*)(\\.)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
               "name": "variable.other.nmerkar"
@@ -690,7 +690,7 @@
               "name": "punctuation.separator.dot.nmerkar"
             },
             "4": {
-              "name": "entity.name.function.member.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.method.nmerkar"
             }
           }
         },
@@ -698,16 +698,16 @@
           "match": "(')([A-Za-z][A-Za-z0-9_]*)(:)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
-              "name": "entity.name.namespace.nmerkar"
+              "name": "entity.name.type.namespace.nmerkar"
             },
             "3": {
               "name": "punctuation.separator.colon.nmerkar"
             },
             "4": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
@@ -715,16 +715,16 @@
           "match": "(')([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.call.nmerkar"
+              "name": "keyword.other.call.nmerkar"
             },
             "2": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             }
           }
         },
         {
           "match": "'",
-          "name": "keyword.operator.call.nmerkar"
+          "name": "keyword.other.call.nmerkar"
         }
       ]
     },
@@ -734,7 +734,7 @@
           "match": "(?<![A-Za-z0-9_])(_offset)[ \\t]+((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)(\\.)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "entity.name.type.nmerkar"
@@ -743,7 +743,7 @@
               "name": "punctuation.separator.dot.nmerkar"
             },
             "4": {
-              "name": "variable.other.member.nmerkar"
+              "name": "variable.other.member.nmerkar variable.parameter.nmerkar"
             }
           }
         },
@@ -751,7 +751,7 @@
           "match": "(?<![A-Za-z0-9_])(_obj|_cast|_size_of|_array|_tensor)[ \\t]+(int|float|ptr|handle|byte|bool)(?![A-Za-z0-9_])",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "storage.type.nmerkar"
@@ -762,7 +762,7 @@
           "match": "(?<![A-Za-z0-9_])(_obj|_cast|_size_of|_array|_tensor)[ \\t]+((?:[A-Za-z][A-Za-z0-9_]*:)?[A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "keyword.operator.immediate.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
             },
             "2": {
               "name": "entity.name.type.nmerkar"
@@ -777,7 +777,7 @@
           "match": "(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)(:)(?![A-Za-z0-9_:])",
           "captures": {
             "1": {
-              "name": "entity.name.function.nmerkar"
+              "name": "entity.name.function.operator.nmerkar support.function.nmerkar"
             },
             "2": {
               "name": "punctuation.definition.label.nmerkar"
@@ -799,10 +799,10 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.destructure.nmerkar"
+              "name": "keyword.other.destructure.nmerkar"
             },
             "3": {
-              "name": "variable.other.member.nmerkar"
+              "name": "variable.other.member.nmerkar variable.parameter.nmerkar"
             }
           }
         },
@@ -813,7 +813,7 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.assignment.nmerkar"
+              "name": "keyword.other.assignment.nmerkar"
             }
           }
         },
@@ -824,7 +824,7 @@
               "name": "variable.other.nmerkar"
             },
             "2": {
-              "name": "keyword.operator.assignment.nmerkar"
+              "name": "keyword.other.assignment.nmerkar"
             }
           }
         }
@@ -850,7 +850,7 @@
       "patterns": [
         {
           "match": "(?<![A-Za-z0-9_])(?:_size_of|_syscall|_offset|_tensor|_array|_cast|_lit|_obj|_str)(?![A-Za-z0-9_])",
-          "name": "keyword.operator.immediate.nmerkar"
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
         },
         {
           "match": "(?<![A-Za-z0-9_])(?:export|extern|import|struct|macro|weave|mod|pub|use)(?![A-Za-z0-9_])",
@@ -862,7 +862,11 @@
         },
         {
           "match": "(?<![A-Za-z0-9_])(?:structural_not_equal|array_search_sorted|file_match_lines|file_split_lines|structural_equal|file_fold_lines|file_each_line|array_argsort|regex_replace|array_gather|array_reduce|bitmap_count|field_add_to|format_float|range_reduce|shell_stream|array_where|copy_memory|field_float|field_slice|format_time|get_or_zero|iter_filter|parse_float|regex_match|regex_split|replace_all|starts_with|weave_check|atomic_add|atomic_get|atomic_set|bitmap_and|bitmap_not|bloom_test|field_byte|find_first|format_int|glob_match|parse_json|parse_time|scalar_gte|scalar_lte|write_file|aggregate|arg_index|array_get|array_map|array_max|array_min|array_set|bitmap_or|bloom_add|ends_with|field_get|field_inc|field_int|file_emit|lowercase|parse_int|read_file|scalar_eq|scalar_gt|scalar_lt|sort_keys|transpose|uppercase|weave_run|contains|group_by|has_args|iter_map|memstats|channel|collect|consume|dequeue|enqueue|execute|flatten|to_json|type_of|add_to|append|atomic|buffer|concat|filter|format|length|malloc|orelse|remove|strict|tensor|unique|apply|array|bloom|check|chunk|close|loose|print|range|shell|slice|split|store|timer|top_n|argv|bnot|caps|cast|copy|dict|find|free|getv|iter|join|keys|list|load|mean|mmap|next|scan|setv|sort|sqrt|trim|walk|add|all|and|any|bfs|cap|cas|dbg|dec|dfs|div|get|gte|inc|lte|max|min|mul|not|now|pop|pow|rem|set|shl|shr|sub|sum|xor|eq|gc|gt|lt|or)(?![A-Za-z0-9_])",
-          "name": "support.function.builtin.nmerkar"
+          "name": "entity.name.tag.nmerkar support.function.builtin.nmerkar"
+        },
+        {
+          "match": "(?<![A-Za-z0-9_])(?:action|cancel|events|public|result|status|worker|every|input|model|serve|write|html|page|read|show|api|job|me|on)(?![A-Za-z0-9_])",
+          "name": "entity.name.tag.nmerkar support.function.extension.nmerkar"
         }
       ]
     },
@@ -872,13 +876,13 @@
           "match": "(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)(\\.)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "entity.name.namespace.nmerkar"
+              "name": "entity.name.type.namespace.nmerkar"
             },
             "2": {
               "name": "punctuation.separator.dot.nmerkar"
             },
             "3": {
-              "name": "support.function.builtin.nmerkar"
+              "name": "entity.name.tag.nmerkar support.function.extension.nmerkar"
             }
           }
         },
@@ -886,7 +890,7 @@
           "match": "(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)(:)([A-Za-z][A-Za-z0-9_]*)",
           "captures": {
             "1": {
-              "name": "entity.name.namespace.nmerkar"
+              "name": "entity.name.type.namespace.nmerkar"
             },
             "2": {
               "name": "punctuation.separator.colon.nmerkar"

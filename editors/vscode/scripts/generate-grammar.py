@@ -23,6 +23,8 @@ SCRIPT = Path(__file__).resolve()
 REPO = SCRIPT.parents[3]
 LEX_RS = REPO / "comp" / "src" / "lex.rs"
 OUT_JSON = SCRIPT.parents[1] / "syntaxes" / "nmerkar.tmLanguage.json"
+OUT_DATA = SCRIPT.parents[1] / "nmerkar-data.json"
+EXTENSIONS_DIR = REPO / "extensions"
 
 # ---------------------------------------------------------------------------
 # Read the compiler's tables (single source of truth)
@@ -139,6 +141,18 @@ def word_pattern(words: set[str]) -> str:
     return rf"(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])"
 
 
+def load_extension_ops() -> set[str]:
+    """Read op names declared by production extensions (extensions/**/*.nkext)."""
+    ops: set[str] = set()
+    if EXTENSIONS_DIR.is_dir():
+        for manifest in sorted(EXTENSIONS_DIR.rglob("*.nkext")):
+            for line in manifest.read_text().splitlines():
+                m = re.match(r"^op\s+([A-Za-z][A-Za-z0-9_]*)\s+\S+\s+\S+", line.strip())
+                if m:
+                    ops.add(m.group(1))
+    return ops
+
+
 DIRECTIVE_WORDS = {
     "use",
     "mod",
@@ -167,6 +181,11 @@ CONTROL_WORDS = {
     "save",
 }
 
+# Scopes are chosen so every language category is visibly colored even in
+# themes that only map older/simpler TextMate scopes (e.g. the C/C++ theme).
+# A space-separated name pushes multiple scopes; a theme with a rule for the
+# inner semantic scope uses it, otherwise it falls back to the outer palette
+# scope.
 SCOPE = {
     "comment": "comment.line.semicolon.nmerkar",
     "string": "string.quoted.double.nmerkar",
@@ -178,18 +197,19 @@ SCOPE = {
     "type": "storage.type.nmerkar",
     "type_name": "entity.name.type.nmerkar",
     "variable": "variable.other.nmerkar",
-    "member": "variable.other.member.nmerkar",
+    "member": "variable.other.member.nmerkar variable.parameter.nmerkar",
     "wildcard": "variable.language.nmerkar",
-    "function": "entity.name.function.nmerkar",
-    "function_member": "entity.name.function.member.nmerkar",
-    "namespace": "entity.name.namespace.nmerkar",
-    "builtin": "support.function.builtin.nmerkar",
+    "function": "entity.name.function.operator.nmerkar support.function.nmerkar",
+    "function_member": "entity.name.function.operator.nmerkar support.function.method.nmerkar",
+    "namespace": "entity.name.type.namespace.nmerkar",
+    "builtin": "entity.name.tag.nmerkar support.function.builtin.nmerkar",
+    "extension_op": "entity.name.tag.nmerkar support.function.extension.nmerkar",
     "control": "keyword.control.nmerkar",
     "directive": "keyword.other.directive.nmerkar",
-    "immediate": "keyword.operator.immediate.nmerkar",
-    "call": "keyword.operator.call.nmerkar",
-    "assign": "keyword.operator.assignment.nmerkar",
-    "destructure": "keyword.operator.destructure.nmerkar",
+    "immediate": "entity.name.tag.nmerkar support.function.builtin.nmerkar",
+    "call": "keyword.other.call.nmerkar",
+    "assign": "keyword.other.assignment.nmerkar",
+    "destructure": "keyword.other.destructure.nmerkar",
     "anon": "storage.type.function.nmerkar",
     "label_colon": "punctuation.definition.label.nmerkar",
     "colon": "punctuation.separator.colon.nmerkar",
@@ -204,12 +224,12 @@ SCOPE = {
     "paren_end": "punctuation.section.parens.end.nmerkar",
     "decorator": "punctuation.definition.method.nmerkar",
     "delimiter": "punctuation.definition.delimiter.nmerkar",
-    "symbol": "support.constant.nmerkar",
-    "capability": "support.constant.capability.nmerkar",
+    "symbol": "constant.language.nmerkar support.constant.nmerkar",
+    "capability": "constant.language.nmerkar support.constant.capability.nmerkar",
 }
 
 
-def build_grammar(data) -> dict:
+def build_grammar(data, extension_ops: set[str]) -> dict:
     live = data["live"]
     v_chars = "".join(chr(cp) for cp in data["v_space"])
     l_chars = "".join(chr(cp) for cp in data["l_space"])
@@ -240,6 +260,15 @@ def build_grammar(data) -> dict:
     builtin_words = all_word_ops - directive_words - control_words - immediate_live_words
     if not builtin_words:
         raise SystemExit("no builtin opcode words")
+    core_reserved = (
+        all_word_ops
+        | extra_immediate_words
+        | {"int", "float", "ptr", "handle", "byte", "bool", "true", "false"}
+    )
+    extension_words = set(extension_ops)
+    clashes = extension_words & core_reserved
+    if clashes:
+        raise SystemExit(f"extension op clashes with core words: {sorted(clashes)}")
 
     glyph_cat: dict[str, list[str]] = {
         "call": [],
@@ -833,6 +862,16 @@ def build_grammar(data) -> dict:
                 "match": word_pattern(builtin_words),
                 "name": SCOPE["builtin"],
             },
+            *(
+                [
+                    {
+                        "match": word_pattern(extension_words),
+                        "name": SCOPE["extension_op"],
+                    }
+                ]
+                if extension_words
+                else []
+            ),
         ]
     }
 
@@ -844,7 +883,7 @@ def build_grammar(data) -> dict:
                 "captures": {
                     "1": {"name": SCOPE["namespace"]},
                     "2": {"name": SCOPE["dot"]},
-                    "3": {"name": SCOPE["builtin"]},
+                    "3": {"name": SCOPE["extension_op"]},
                 },
             },
             {
@@ -909,25 +948,73 @@ def build_grammar(data) -> dict:
     }
 
 
+def build_ext_data(data, extension_ops: set[str]) -> dict:
+    """Runtime data used by the extension's semantic label provider."""
+    live = data["live"]
+    all_word_ops = {mn for _, _, mn, _ in live if mn != "'"}
+    call_glyph = next(chr(cp) for _, _, mn, cp in live if mn == "'")
+    setv_glyph = next(chr(cp) for _, name, _, cp in live if name == "SETV")
+    ret_glyph = next(chr(cp) for _, name, _, cp in live if name == "RET")
+    reserved = sorted(
+        all_word_ops
+        | {
+            "_array",
+            "_tensor",
+            "int",
+            "float",
+            "ptr",
+            "handle",
+            "byte",
+            "bool",
+            "true",
+            "false",
+        }
+    )
+    return {
+        "extensionOps": sorted(extension_ops),
+        "reserved": reserved,
+        "glyphs": {
+            "labelDef": data["syntax"]["label_def"],
+            "anonDef": data["syntax"]["anon_def"],
+            "method": data["syntax"]["method"],
+            "call": call_glyph,
+            "setv": setv_glyph,
+            "ret": ret_glyph,
+        },
+        "vSpace": list(data["v_space"]),
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--check", action="store_true", help="fail if the checked-in grammar is stale")
     args = ap.parse_args()
 
     data = load_lex()
-    grammar = build_grammar(data)
+    extension_ops = load_extension_ops()
+    grammar = build_grammar(data, extension_ops)
     text = json.dumps(grammar, ensure_ascii=False, indent=2) + "\n"
+    ext_data = build_ext_data(data, extension_ops)
+    data_text = json.dumps(ext_data, ensure_ascii=False, indent=2) + "\n"
 
     if args.check:
-        if not OUT_JSON.exists() or OUT_JSON.read_text() != text:
-            print(f"{OUT_JSON} is stale; run {Path(__file__)}", file=sys.stderr)
+        stale = []
+        for path, expected in ((OUT_JSON, text), (OUT_DATA, data_text)):
+            if not path.exists() or path.read_text() != expected:
+                stale.append(str(path))
+        if stale:
+            print(
+                f"stale: {', '.join(stale)}; run {Path(__file__)}",
+                file=sys.stderr,
+            )
             return 1
-        print(f"{OUT_JSON} is up to date")
+        print(f"{OUT_JSON} and {OUT_DATA} are up to date")
         return 0
 
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
     OUT_JSON.write_text(text)
-    print(f"wrote {OUT_JSON}")
+    OUT_DATA.write_text(data_text)
+    print(f"wrote {OUT_JSON} and {OUT_DATA}")
     return 0
 
 

@@ -2,7 +2,7 @@
   "name": "nmerkar-lang",
   "displayName": "Nmerkar Language Support",
   "description": "Syntax highlighting for Nmerkar (.n text and .nd dense encodings)",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -16,6 +16,10 @@
     "nk",
     "dense",
     "language"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:nmerkar"
   ],
   "contributes": {
     "languages": [
@@ -37,6 +41,19 @@
         "language": "nmerkar",
         "scopeName": "source.nmerkar",
         "path": "./syntaxes/nmerkar.tmLanguage.json"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "nmerkar",
+        "scopes": {
+          "function": [
+            "entity.name.function.operator.nmerkar"
+          ],
+          "parameter": [
+            "variable.parameter.nmerkar"
+          ]
+        }
       }
     ]
   }

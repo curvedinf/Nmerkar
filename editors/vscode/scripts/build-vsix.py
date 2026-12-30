@@ -85,6 +85,9 @@ def main() -> int:
     extension_files = [
         "package.json",
         "language-configuration.json",
+        "extension.js",
+        "label-tokens.js",
+        "nmerkar-data.json",
         "syntaxes/nmerkar.tmLanguage.json",
         "README.md",
     ]

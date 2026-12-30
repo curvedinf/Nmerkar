@@ -363,6 +363,7 @@ typedef struct UrukSeen {
   long long revision;
   long long at_start;
   int current; /* read or written by this request, not merely inherited from the session */
+  char route[256]; /* the route pattern that showed this row */
 } UrukSeen;
 
 /* ================= routes and actions ================= */
@@ -414,6 +415,7 @@ static UrukSession* uruk_sessions;
 static UrukUser uruk_users[128];
 static int uruk_nusers;
 static int uruk_serving = 0; /* set by `serve`: registrations are startup-only */
+static char* uruk_client_module = 0; /* optional generated helper module */
 static volatile int uruk_shutdown = 0;
 static int uruk_listen_fd = -1;
 static _Atomic long uruk_requests, uruk_failures;
@@ -469,7 +471,11 @@ struct UrukReq {
   /* every row the request came to know: seeded from the session (what the
      principal was shown), extended and brought up to date by the
      request's own reads. A write runs against the revision at the start. */
-  UrukSeen seen[URUK_REQ_SEEN];
+  /* Keep the per-request row array off the stack.  Besides reducing request
+     frame size, this matters for supervised children whose address-space
+     budget is applied after fork: a large inline array can make the next
+     stack growth fault instead of returning a contained allocation error. */
+  UrukSeen* seen;
   int nseen;
   UrukWrite writes[URUK_REQ_WRITES]; /* staged writes, applied together when the action succeeds */
   int nwrites;

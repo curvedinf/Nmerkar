@@ -1,0 +1,6 @@
+use "uruk"
+w: n!
+  ret n loose 1 add strict
+[5] w "default" on job t!
+t result r! print
+ret

@@ -150,11 +150,17 @@ async function evaluate(cdp, expression) {
   return r.result.value;
 }
 async function open(cdp, path, base) {
-  await cdp.send('Page.navigate', { url: (base || BASE) + path });
+  const target = (base || BASE) + path;
+  const expectedOrigin = new URL(target).origin;
+  await cdp.send('Page.navigate', { url: target });
   for (let i = 0; i < 200; i++) {
     const ready = await evaluate(cdp, 'document.readyState').catch(() => '');
     const at = await evaluate(cdp, 'location.pathname').catch(() => '');
-    if (ready === 'complete' && at === path) break;
+    const origin = await evaluate(cdp, 'location.origin').catch(() => '');
+    /* A previous fixture can have the same pathname on a different port;
+       wait for the new origin as well as the path so we never query the old
+       document before the navigation has committed. */
+    if (ready === 'complete' && at === path && origin === expectedOrigin) break;
     await sleep(50);
   }
   await sleep(100);

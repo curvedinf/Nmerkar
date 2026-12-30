@@ -1,0 +1,10 @@
+use "uruk"
+"/" home page
+ret serve
+home:
+  "<p>{isClear(0)}</p>"
+  ret html
+isClear: n!
+  ret n strict 0 structural_equal bool cast
+; synthetic canary for the client-literal filter, not a credential
+secret: ret "TOPSECRET"

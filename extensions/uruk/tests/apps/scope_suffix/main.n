@@ -1,0 +1,41 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+"XNote" { "owner" "int" "text" "str" } model
+0 s0!
+slowdue: ret now s0 2000000000 add lt
+slowstep: ret
+slow: n!
+  now s0!
+  slowdue slowstep while
+  ret 7
+"slow" slow worker
+"/setup" setup page
+"/x/:v" x page
+"/show/:id/:job" showpage page
+"/transfer/:id" transfer page
+ret serve
+setup:
+  init action
+  "<form onSubmit={init}><button>Init</button></form>"
+  ret html
+init:
+  1 "Note.text" "n" write
+  1 "XNote.text" "x" write
+  ret
+x: v!
+  1 "XNote.text" read consume
+  [v] slow "default" on job issues! show
+  "<output pending='Wait'>{issues}</output>"
+  ret html
+showpage: id! jid!
+  id "Note.text" read text! show
+  { "__uruk_job" jid } ticket! ticket show
+  "<p>{text}</p>"
+  ret html
+transfer: id!
+  setOwner action
+  "<form onSubmit={setOwner}><input type='number' name='who'></form>"
+  ret html
+setOwner: id! who!
+  id "Note.owner" who write
+  ret

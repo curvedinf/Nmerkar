@@ -1,0 +1,20 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 ran!
+"/notes/:id" editor page
+"/api/ran" ranapi api
+ret serve
+countjob: n!
+  ran++ consume
+  ret ran
+editor: id!
+  id "Note.text" read text! show
+  saveText action
+  "<form onSubmit={saveText}><textarea name='draft'>{text}</textarea></form>" ret html
+saveText: id! draft!
+  id "Note.text" draft write
+  id countjob "default" on job consume
+  ret
+ranapi:
+  ran r! show
+  ret

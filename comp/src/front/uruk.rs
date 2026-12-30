@@ -261,6 +261,17 @@ fn is_ident(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(ident_char)
 }
 
+/// Model and field names cross the `Model#id;` scope-token and
+/// `Model.field` read/write grammar. Keep them to a bounded identifier so
+/// those encodings cannot be confused or truncated.
+fn is_model_ident(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|&c| ident_char(c))
+}
+
 /// The model field types the host accepts (store.c: "dict { field type … }
 /// of scalars (int, str, float, bool)").
 const FIELD_TYPES: [&str; 4] = ["int", "str", "float", "bool"];
@@ -480,10 +491,22 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         if name.is_empty() {
             return Err(fail(s.line, "uruk: model: a model needs a name".to_string()));
         }
+        if !is_model_ident(&name) {
+            return Err(fail(
+                s.line,
+                format!("uruk: model: '{}' is not a valid model name (an identifier of at most 63 characters)", name),
+            ));
+        }
         let fields: Vec<(String, String)> = words.chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
         for (f, t) in &fields {
             if f.is_empty() {
                 return Err(fail(s.line, format!("uruk: model {}: a field needs a name", name)));
+            }
+            if !is_model_ident(f) {
+                return Err(fail(
+                    s.line,
+                    format!("uruk: model {}: field '{}' must be an identifier of at most 63 characters", name, f),
+                ));
             }
             if f == "id" || f == "revision" {
                 return Err(fail(
@@ -776,13 +799,22 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         }
         if let Some(other) = by_name.get(bare) {
             if other.as_str() != label.as_str() {
-                return Err(fail(
-                    p.line_of(pc),
-                    format!(
-                        "uruk: two labels share the template name '{}' — {} and {}: rename one (the label table is keyed by the name a template writes)",
-                        bare, other, label
-                    ),
-                ));
+                let same_entry = match (p.labels.get(other), p.labels.get(label.as_str())) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                };
+                if !same_entry {
+                    return Err(fail(
+                        p.line_of(pc),
+                        format!(
+                            "uruk: two labels share the template name '{}' — {} and {}: rename one (the label table is keyed by the name a template writes)",
+                            bare, other, label
+                        ),
+                    ));
+                }
+                /* A PUB alias and its qualified label are the same entry;
+                   keep one table row rather than rejecting a valid MTU. */
+                continue;
             }
         }
         by_name.insert(bare.to_string(), (*label).clone());
@@ -794,9 +826,44 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         });
     }
 
+    // Materialize the action list before inference: template checks and the
+    // host contract both need the same action metadata.
+    plan.actions = actions_by_comp
+        .values()
+        .flat_map(|v| v.iter().map(|(_, a)| a.clone()))
+        .collect::<Vec<_>>();
+    plan.actions.sort_by_key(|a| a.pc);
+
+    // Infer label boundary contracts before checking templates: a template
+    // call can then be checked against the same parameter/result schemas the
+    // native job/worker boundaries use.
+    plan.contracts = super::uruk_types::infer(p, &models, &plan.actions, &plan.labels);
+    let contracts = plan.contracts.clone();
+    for action in &mut plan.actions {
+        if let Some(contract) = contracts.iter().find(|c| c.label == action.label) {
+            for (index, ty) in contract.params.iter().enumerate() {
+                if index >= action.param_types.len() {
+                    action.param_types.resize(index + 1, None);
+                }
+                if action.param_types[index].is_none() {
+                    if let Some(ty) = ty {
+                        if ty.as_str() != "any" {
+                            action.param_types[index] = Some(ty.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- templates: parse the literal markup, check it against the
     // component's shown values and exposed actions ----
     let label_pcs: HashMap<String, usize> = plan.labels.iter().map(|l| (l.name.clone(), l.pc)).collect();
+    let contracts_by_name: HashMap<String, UrukLabelContract> = plan
+        .contracts
+        .iter()
+        .map(|c| (c.name.clone(), c.clone()))
+        .collect();
     for s in &sites {
         if s.op != "html" {
             continue;
@@ -836,7 +903,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             .filter(|show| show.comp == s.comp && show.pc < s.pc)
             .map(|show| (show.name.clone(), show.value_type.clone()))
             .collect();
-        let cx = TplCx { p, shown, shown_types, actions, route_captures, label_pcs: &label_pcs };
+        let cx = TplCx { p, shown, shown_types, actions, route_captures, label_pcs: &label_pcs, contracts: &contracts_by_name };
         let doc = parse_template(&markup, &mut template.findings);
         let mut dups = Vec::new();
         cx.check_doc(&doc, &mut template.events, &mut template.findings, &mut dups);
@@ -849,12 +916,6 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         plan.templates.push(template);
     }
 
-    plan.actions = actions_by_comp
-        .into_values()
-        .flat_map(|v| v.into_iter().map(|(_, a)| a))
-        .collect::<Vec<_>>();
-    plan.actions.sort_by_key(|a| a.pc); // label entry pcs are unique: deterministic
-    plan.contracts = super::uruk_types::infer(p, &models, &plan.actions, &plan.labels);
     Ok(())
 }
 
@@ -1077,6 +1138,8 @@ struct TplCx<'a> {
     route_captures: Option<usize>,
     /// bare label name → pc (the plan's label table)
     label_pcs: &'a HashMap<String, usize>,
+    /// bare label name → inferred boundary contract
+    contracts: &'a HashMap<String, UrukLabelContract>,
 }
 
 impl<'a> TplCx<'a> {
@@ -1105,8 +1168,95 @@ impl<'a> TplCx<'a> {
 
     fn types_compatible(want: &str, got: &str) -> bool {
         want == got
-            || (got == "number" && (want == "int" || want == "float"))
-            || (want == "float" && got == "int")
+            || (want == "number" && matches!(got, "int" | "float" | "number"))
+            || (want == "float" && matches!(got, "int" | "float" | "number"))
+            /* an HTML number control can carry either an integer or a float */
+            || (want == "int" && got == "number")
+    }
+
+    /// The scalar type of a template expression when it can be derived
+    /// without evaluating it.  Unknown types stay `None`; the host still
+    /// validates those at runtime.
+    fn expr_type(&self, raw: &str) -> Option<String> {
+        let s = raw.trim();
+        let b = s.as_bytes();
+        if b.is_empty() {
+            return None;
+        }
+        if let Some(q) = top_level(s, b'?') {
+            let rest = &s[q + 1..];
+            let colon = top_level(rest, b':')?;
+            let a = self.expr_type(&rest[..colon]);
+            let c = self.expr_type(&rest[colon + 1..]);
+            return match (a, c) {
+                (Some(x), Some(y)) if x == y => Some(x),
+                _ => None,
+            };
+        }
+        if b[0] == b'(' && b[b.len() - 1] == b')' {
+            return self.expr_type(&s[1..s.len() - 1]);
+        }
+        if (b[0] == b'\'' || b[0] == b'"') && b.len() >= 2 && b[b.len() - 1] == b[0] {
+            return Some("str".to_string());
+        }
+        if s == "true" || s == "false" {
+            return Some("bool".to_string());
+        }
+        if s == "null" {
+            return Some("null".to_string());
+        }
+        if number_ok(s) {
+            return Some(if s.contains(['.', 'e', 'E']) { "float" } else { "int" }.to_string());
+        }
+        if let Some(lp) = s.bytes().position(|c| c == b'(') {
+            if b[b.len() - 1] == b')' {
+                let name = &s[..lp];
+                let rest = &s[lp + 1..s.len() - 1];
+                let mut args = Vec::new();
+                if !rest.is_empty() {
+                    let mut r = rest;
+                    loop {
+                        let split = top_level(r, b',');
+                        let arg = match split {
+                            Some(c) => &r[..c],
+                            None => r,
+                        };
+                        args.push(arg);
+                        match split {
+                            Some(c) => r = &r[c + 1..],
+                            None => break,
+                        }
+                    }
+                }
+                let op_type = match name {
+                    "format_int" | "format_float" | "to_json" | "uppercase" | "lowercase" | "trim" => Some("str"),
+                    "length" => Some("int"),
+                    "not" | "eq" | "lt" | "gt" => Some("int"),
+                    "add" => {
+                        let a = args.first().and_then(|a| self.expr_type(a));
+                        let b = args.get(1).and_then(|a| self.expr_type(a));
+                        match (a.as_deref(), b.as_deref()) {
+                            (Some("str"), Some("str")) => Some("str"),
+                            (Some("int"), Some("int")) => Some("int"),
+                            (Some("int" | "float" | "number"), Some("int" | "float" | "number")) => Some("number"),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if op_type.is_some() {
+                    return op_type.map(str::to_string);
+                }
+                if let Some(contract) = self.contracts.get(name) {
+                    return contract.result.clone();
+                }
+                return None;
+            }
+        }
+        if self.shown.contains(&s.to_string()) {
+            return self.shown_types.get(s).cloned().flatten();
+        }
+        None
     }
 
     fn action_arg_type(&self, doc: &TplDoc, id: usize, arg: &str) -> Option<String> {
@@ -1406,6 +1556,20 @@ impl<'a> TplCx<'a> {
                             None => r,
                         };
                         self.check_expr(arg, findings);
+                        if let Some(contract) = self.contracts.get(name) {
+                            if let Some(want) = contract.params.get(argc).and_then(|v| v.clone()) {
+                                if want.as_str() != "any" {
+                                    if let Some(got) = self.expr_type(arg) {
+                                        if !Self::types_compatible(&want, &got) {
+                                            findings.push(format!(
+                                                "argument '{}' of '{}' has type '{}', expected '{}'",
+                                                arg, name, got, want
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         argc += 1;
                         if argc > 16 {
                             findings.push(format!("{{{}}}: {} takes at most 16 argument(s) in a template", s, name));

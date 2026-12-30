@@ -1,0 +1,8 @@
+use "uruk"
+"/x/:id" h page
+ret serve
+h: id!
+  calc action
+  "<form onSubmit={calc}><input name='draft'></form>" ret html
+calc: id! draft!
+  ret draft loose 1 add strict

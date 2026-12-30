@@ -2121,8 +2121,8 @@ belong to startup, before `ret serve`; in a handler they die.
 submits it with frozen arguments. A list argument spreads over a label's
 parameters. Saved Weaves are persisted as one step per task: dependent steps
 wait for predecessor results, fanout expands into independently leased item
-steps with a coordinator that collects their results in item order, and a
-single terminal publishes its result. Multiple
+steps with a coordinator that collects their results in completion order, and
+a single terminal publishes its result. Multiple
 terminals produce a dictionary from `result`; showing the ticket itself
 requires an explicit projection. Tickets are maps containing the job id. The
 `status`, `result`, `events`, and `cancel` operations provide both the postfix
@@ -2139,16 +2139,20 @@ the first job operation. Jobs, steps, events, and schedules survive restart.
 Workers use leases, bounded retries (`URUK_JOB_ATTEMPTS`), cancellation, and
 name-based label recovery. `URUK_POOLS` configures named pools. The host
 exposes `/_uruk/jobs/<id>`, `POST /_uruk/jobs/<id>/cancel`, and the SSE
-endpoint `/_uruk/stream` with `Last-Event-ID` and `cursor` replay. The
+endpoint `/_uruk/stream` with `Last-Event-ID` and `cursor` replay. A deployment
+may set `URUK_OPERATOR_TOKEN`; a request with `X-Uruk-Operator: <token>` may
+inspect and cancel any job, while ordinary requests remain owner-scoped. The
 browser consumes the stream, ignores stale job generations, and applies a
 refresh-and-patch on terminal events while preserving drafts. Showing a
 ticket publishes pending, result, or error state. The browser supplies the
 page path with `__path`; for a captured private route, the host also checks
-that the session has an owned row matching the capture before authorizing the
-subscription. Cursor-only clients remain supported. Event publication rechecks
-the job's recorded resource scope against the current row owner; a revoked
-viewer's stream closes instead of publishing a result. Ticket operations
-enforce the same principal as the HTTP job endpoint.
+that the session has a current owned row matching the capture on that route
+before authorizing the subscription (other captures, such as a job id, are
+authorized by the job's own scope). Scope tokens are complete `Model#id;`
+entries; malformed or truncated scopes fail closed. Cursor-only clients remain
+supported. Event publication rechecks the job's recorded resource scope against
+the current row owner; a revoked viewer's stream closes instead of publishing a
+result. Ticket operations enforce the same principal as the HTTP job endpoint.
 
 When `URUK_DB` is set, model rows are also persisted in the same SQLite
 ledger and reloaded at startup; without it, the model store remains
@@ -2197,9 +2201,12 @@ check is a failure, not a pass.
 
 Fanout coordinators are expanded exactly once into durable child steps with
 `fanout_parent` and `item_index`. Each child has its own lease, retry, and
-recovery record; when all children finish, the coordinator stores the ordered
-result list and releases dependents. Empty inputs complete the coordinator
-with `[]`. Item-scoped `input` and claim events carry the item index.
+recovery record; the coordinator's `fanout` count bounds how many item steps
+may be running at once. When all children finish, the coordinator stores the
+completion-ordered result list and releases dependents. Empty inputs complete
+the coordinator with `[]`. Item-scoped `input` and claim events carry the item
+index. `URUK_FANOUT_MAX_ITEMS` (default 1024) bounds the number of items one
+submission may expand.
 
 ### Isolated invocations
 
@@ -2266,9 +2273,10 @@ error the host emits as JSON is `{"ok":false,"error":"<message>"}`.
 starts a session (cookie `uruk_sid`: `HttpOnly; SameSite=Lax; Path=/`, seven
 days). With `Accept: application/json` it answers
 `{"ok":true,"user":…,"id":…}` (401 for an unknown user); otherwise it
-redirects to the `next` query parameter when that begins with `/`, else to
-`/`. The sign-in form an anonymous page request receives posts with `next`
-set to the page asked for. `POST /_uruk/logout` drops the session. `GET /_uruk/me` answers the
+redirects to the `next` query parameter when it is a local absolute path
+(one leading `/`, not `//` or a control-character path), else to `/`. The
+sign-in form an anonymous page request receives posts with `next` set to the
+page asked for. `POST /_uruk/logout` drops the session. `GET /_uruk/me` answers the
 principal as `{"id":…,"name":…}` or `null`. An anonymous request for an
 authenticated page receives the sign-in form with 401; for an endpoint,
 401 JSON. Users come from `URUK_USERS` (default `alice:1,bob:2`).
@@ -2276,8 +2284,11 @@ authenticated page receives the sign-in form with 401; for an endpoint,
 ### The store
 
 A model is a name and a schema, a dict `{ field type … }` of scalars:
-`int`, `str`, `float`, `bool`. A field named `owner` is an `int`, and with
-it each row belongs to the principal whose id it holds (**the owner rule**).
+`int`, `str`, `float`, `bool`. Model and field names are identifiers of at
+most 63 characters (letters, digits and `_`, not starting with a digit), so
+the `Model.field` and `Model#id;` scope encodings stay unambiguous. A field
+named `owner` is an `int`, and with it each row belongs to the principal whose
+id it holds (**the owner rule**).
 Writing `owner` is an explicit transfer by the current owner; after the
 commit the former owner no longer has access, and event publication and
 reconnection recheck the new owner. Every record has an integer key `id` — a
@@ -2421,7 +2432,13 @@ it, `refresh` fetches the page as the server holds it and applies it.
 ### Configuration and limits
 
 `URUK_ADDR` (default `127.0.0.1`; `*` binds every interface), `URUK_PORT`
-(default `8080`), `URUK_USERS`, `URUK_TITLE`. A request's head is at most
+(default `8080`), `URUK_USERS`, `URUK_TITLE`, and `URUK_FANOUT_MAX_ITEMS`
+(default `1024`) bound the fanout item count. `URUK_CLIENT_MODULE` optionally
+names a generated `.client.js` file served at `/_uruk/client-module.js`;
+`nk uruk dev` sets it automatically. `URUK_OPERATOR_TOKEN` enables the
+`X-Uruk-Operator` inspection/cancellation header. `URUK_JOB_RETENTION_MS`
+(default `0`, disabled) optionally deletes terminal jobs, steps and events
+older than the configured window. A request's head is at most
 64 KiB and its body 8 MiB, by `Content-Length` only (a chunked request is
 refused). A handler may show 256 bindings, know 64 records and stage 256
 writes; an action takes at most 64 browser arguments. There are at most

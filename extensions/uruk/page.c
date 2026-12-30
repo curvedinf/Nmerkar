@@ -291,12 +291,16 @@ static void uruk_req_clear(UrukReq* r) {
   free(r->uname);
   free(r->csrf);
   free(r->host);
+  free(r->seen);
+  r->seen = 0;
 }
 /* open a request on this thread: its context, the route it answers and the
    principal from the session cookie. The request starts from what the
    session was shown. The caller closes it with uruk_req_end. */
 static void uruk_req_begin(UrukReq* r, UrukHttpReq* q, UrukRoute* rt) {
   memset(r, 0, sizeof(*r));
+  r->seen = (UrukSeen*)calloc(URUK_REQ_SEEN, sizeof(*r->seen));
+  if (!r->seen) die("uruk: out of memory");
   uruk_req = r;
   r->cx = ctx_new(1 << 16, 1 << 13);
   r->keep = uf_mkp(uf_dyn_new(16));
@@ -315,7 +319,7 @@ static void uruk_req_begin(UrukReq* r, UrukHttpReq* q, UrukRoute* rt) {
     UrukUser* u = uruk_user_by_id(s->uid);
     pthread_mutex_lock(&uruk_mu);
     r->nseen = s->nseen;
-    memcpy(r->seen, s->seen, sizeof(r->seen));
+    memcpy(r->seen, s->seen, (size_t)s->nseen * sizeof(*r->seen));
     for (int i = 0; i < r->nseen; i++) {
       r->seen[i].at_start = r->seen[i].revision;
       r->seen[i].current = 0;
@@ -475,12 +479,20 @@ static int uruk_body_value(UrukReq* r, UrukHttpReq* q, Cell* out, char** err) {
 }
 
 /* ================= sign in and out ================= */
+/* A login redirect is local only when it is a single leading slash, not a
+   protocol-relative URL and not a control-character path. */
+static int uruk_local_path(const char* s) {
+  if (!s || s[0] != '/' || s[1] == '/' || s[1] == '\\') return 0;
+  for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+    if (*p < 0x20 || *p == 0x7f) return 0;
+  return 1;
+}
 /* the sign-in page. `next` is the page the visitor asked for: the form
    posts to the login endpoint with it, and a successful sign-in returns
-   there (the endpoint accepts a `next` that begins with / only). */
+   there (the endpoint accepts a local `next` only). */
 static char* uruk_login_page(const char* next) {
   char* action = uruk_strdup("/_uruk/login");
-  if (next && next[0] == '/') {
+  if (next && uruk_local_path(next)) {
     char* enc = uruk_url_encode(next);
     free(action);
     action = uruk_fmt("/_uruk/login?next=%s", enc);
@@ -537,7 +549,7 @@ static UrukResp* uruk_login(UrukHttpReq* q) {
   if (!found) {
     if (as_json) return uruk_json_response(401, "{\"ok\":false,\"error\":\"unknown user\"}");
     char* next = uruk_query_param(q, "next");
-    char* page = uruk_login_page(next && next[0] == '/' ? next : 0);
+    char* page = uruk_login_page(next && uruk_local_path(next) ? next : 0);
     free(next);
     UrukResp* resp = uruk_resp_new(401, "text/html; charset=utf-8");
     free(resp->body);
@@ -557,7 +569,7 @@ static UrukResp* uruk_login(UrukHttpReq* q) {
     resp->headers = cookie;
   } else {
     char* next = uruk_query_param(q, "next");
-    if (next && next[0] != '/') { free(next); next = 0; }
+    if (next && !uruk_local_path(next)) { free(next); next = 0; }
     resp = uruk_resp_new(303, "text/plain; charset=utf-8");
     resp->headers = uruk_fmt("%sLocation: %s\r\n", cookie, next ? next : "/");
     free(cookie);
@@ -654,7 +666,19 @@ static int uruk_arg_type_ok(Cell c, const char* expected) {
   if (!strcmp(expected, "float")) return c.tag == T_FLOAT || c.tag == T_INT;
   if (!strcmp(expected, "str")) return uruk_is_str(c);
   if (!strcmp(expected, "bool")) return c.tag == T_BOOL;
-  return 1;
+  if (!strcmp(expected, "number")) return c.tag == T_INT || c.tag == T_FLOAT;
+  if (!strcmp(expected, "list")) return uruk_as_list(c) != 0;
+  if (!strcmp(expected, "dict")) return uruk_as_map(c) != 0;
+  if (!strcmp(expected, "any")) return 1;
+  if (!strcmp(expected, "null")) return c.tag == T_PTR && !c.i;
+  if (!strcmp(expected, "fn")) return c.tag == T_FN;
+  /* an unknown schema is not permission to pass a value through */
+  return 0;
+}
+
+static int uruk_key_in_names(const char* key, const char** names, int n) {
+  for (int i = 0; i < n; i++) if (names[i] && !strcmp(key, names[i])) return 1;
+  return 0;
 }
 
 static char* uruk_action_args(UrukReq* r, UrukAction* act, int route_args, Cell body, Cell* args, int* nargs) {
@@ -680,13 +704,43 @@ static char* uruk_action_args(UrukReq* r, UrukAction* act, int route_args, Cell 
     declared[i] = uruk_contract_param(act->name, (long)route_args + i);
     if (!declared[i]) named = 0;
   }
+  /* The transport keys are fixed; anything else at the top level is either
+     a declared browser argument or a forged extra key.  Check that here so
+     `__args`/`__order` cannot hide an extra `id` or another field. */
+  for (uint64_t i = 0; i < m->cap; i++) {
+    if (m->st[i] != 1) continue;
+    const char* key = uruk_cstr(m->keys[i]);
+    if (!uruk_starts(key, "__")) continue;
+    if (!strcmp(key, "__contract")) continue;
+    if (has_list && !strcmp(key, "__args")) continue;
+    if (has_order && !strcmp(key, "__order")) continue;
+    return uruk_fmt("action '%s' does not accept transport key '%s'", act->name, key);
+  }
   int n = 0;
   if (lst) {
+    for (uint64_t i = 0; i < m->cap; i++) {
+      if (m->st[i] != 1) continue;
+      const char* key = uruk_cstr(m->keys[i]);
+      if (!uruk_starts(key, "__"))
+        return uruk_fmt("action '%s' does not accept browser argument '%s' with __args", act->name, key);
+    }
     if (lst->len != (uint64_t)need)
       return uruk_fmt("action '%s' takes %d browser argument(s), got %llu", act->name, need, (unsigned long long)lst->len);
     for (int i = 0; i < need; i++) args[n++] = uruk_req_keep(r, lst->data[i]);
   } else if (ord) {
     if (ord->len != (uint64_t)need) { *nargs = (int)ord->len; return 0; }
+    for (uint64_t i = 0; i < m->cap; i++) {
+      if (m->st[i] != 1) continue;
+      const char* key = uruk_cstr(m->keys[i]);
+      if (uruk_starts(key, "__")) continue;
+      int known = 0;
+      if (named) known = uruk_key_in_names(key, declared, need);
+      else {
+        for (uint64_t q = 0; q < ord->len; q++)
+          if (uruk_is_str(ord->data[q]) && !strcmp(key, uruk_cstr(ord->data[q]))) known = 1;
+      }
+      if (!known) return uruk_fmt("action '%s' does not accept browser argument '%s'", act->name, key);
+    }
     if (named) {
       /* The order list is a set of control names, not permission to reorder
          the action's parameters.  Reject unknown and duplicate names. */
@@ -716,10 +770,20 @@ static char* uruk_action_args(UrukReq* r, UrukAction* act, int route_args, Cell 
     }
   } else {
     int keys = 0;
-    for (uint64_t i = 0; i < m->cap; i++)
-      if (m->st[i] == 1 && !uruk_starts(uruk_cstr(m->keys[i]), "__")) keys++;
+    for (uint64_t i = 0; i < m->cap; i++) {
+      if (m->st[i] != 1) continue;
+      const char* key = uruk_cstr(m->keys[i]);
+      if (uruk_starts(key, "__")) continue;
+      keys++;
+    }
     if (keys != need) { *nargs = keys; return 0; }
     if (named) {
+      for (uint64_t i = 0; i < m->cap; i++) {
+        if (m->st[i] != 1) continue;
+        const char* key = uruk_cstr(m->keys[i]);
+        if (!uruk_starts(key, "__") && !uruk_key_in_names(key, declared, need))
+          return uruk_fmt("action '%s' does not accept browser argument '%s'", act->name, key);
+      }
       for (int i = 0; i < need; i++) {
         Cell v = uf_mki(0);
         if (!uruk_map_get(body, declared[i], &v))
@@ -869,14 +933,25 @@ static UrukResp* uruk_do_action(UrukHttpReq* q, const char* name) {
           uruk_req_end(&r, 1);
           char* perr = 0;
           int pstatus = 500;
-          char* html = uruk_render_page(q, rt, vals, nv, &perr, &pstatus);
+          /* The re-rendered page belongs to the page path, not to the
+             action endpoint; otherwise its data block and subsequent
+             relative paths describe the wrong resource. */
+          char* page_path = uruk_query_param(q, "__path");
+          UrukHttpReq page_req = *q;
+          page_req.method = "GET";
+          if (page_path && page_path[0] == '/') page_req.path = page_path;
+          page_req.query = "";
+          page_req.body = 0;
+          page_req.body_len = 0;
+          char* html = uruk_render_page(&page_req, rt, vals, nv, &perr, &pstatus);
+          free(page_path);
           if (html) {
             char* qhtml = uruk_json_quote(html);
-            resp = uruk_json_owned(200, uruk_fmt("{\"ok\":true,\"changed\":%d,\"html\":%s}", changed, qhtml));
+            resp = uruk_json_owned(200, uruk_fmt("{\"ok\":true,\"changed\":%d,\"contract\":1,\"html\":%s}", changed, qhtml));
             free(qhtml);
           } else {
             uruk_log("after action %s: the page handler failed: %s", name, perr);
-            resp = uruk_json_response(200, uruk_fmt("{\"ok\":true,\"changed\":%d,\"html\":null,\"reload\":true}", changed));
+            resp = uruk_json_response(200, uruk_fmt("{\"ok\":true,\"changed\":%d,\"contract\":1,\"html\":null,\"reload\":true}", changed));
           }
           free(html);
           free(perr);
@@ -918,8 +993,14 @@ static long long uruk_session_uid(UrukHttpReq* q) {
    JSON. The job must be the requester's (a service job, uid 0, is the
    host's). Operators use this to inspect a ticket by id ("Operators can
    inspect attempts by ticket"). */
+static int uruk_operator_request(UrukHttpReq* q) {
+  const char* want = getenv("URUK_OPERATOR_TOKEN");
+  const char* got = uruk_hdr(q, "X-Uruk-Operator");
+  return want && *want && got && !strcmp(got, want);
+}
 static UrukResp* uruk_job_show(UrukHttpReq* q, long long id) {
-  long long uid = uruk_session_uid(q);
+  int operator = uruk_operator_request(q);
+  long long uid = operator ? -1 : uruk_session_uid(q);
   if (!uid) return uruk_json_error(401, "sign in first");
   int code = 0;
   char* why = 0;
@@ -936,28 +1017,31 @@ static UrukResp* uruk_job_show(UrukHttpReq* q, long long id) {
    authorize cancellation without exposing the ticket itself"). Carries
    the same CSRF and origin rules as an action. */
 static UrukResp* uruk_job_cancel_end(UrukHttpReq* q, long long id) {
-  char* sid = uruk_cookie(q, "uruk_sid");
-  UrukSession* sess = uruk_session_get(sid);
-  free(sid);
-  if (!sess) return uruk_json_error(401, "sign in first");
-  int csrf_ok = 0;
-  const char* csrf = uruk_hdr(q, "X-Uruk-CSRF");
-  pthread_mutex_lock(&uruk_mu);
-  csrf_ok = csrf && !strcmp(csrf, sess->csrf);
-  long long uid = sess->uid;
-  pthread_mutex_unlock(&uruk_mu);
-  uruk_session_unref(sess);
-  if (!csrf_ok) return uruk_json_error(403, "bad CSRF token");
-  const char* origin = uruk_hdr(q, "Origin");
-  const char* host = uruk_hdr(q, "Host");
-  if (origin && *origin && host) {
-    const char* auth = strstr(origin, "://");
-    auth = auth ? auth + 3 : origin;
-    const char* slash = strchr(auth, '/');
-    char* ohost = uruk_strndup(auth, slash ? (size_t)(slash - auth) : strlen(auth));
-    int same = uruk_ieq(ohost, host);
-    free(ohost);
-    if (!same) return uruk_json_error(403, "cross-origin request refused");
+  long long uid = -2; /* operator: any job */
+  if (!uruk_operator_request(q)) {
+    char* sid = uruk_cookie(q, "uruk_sid");
+    UrukSession* sess = uruk_session_get(sid);
+    free(sid);
+    if (!sess) return uruk_json_error(401, "sign in first");
+    int csrf_ok = 0;
+    const char* csrf = uruk_hdr(q, "X-Uruk-CSRF");
+    pthread_mutex_lock(&uruk_mu);
+    csrf_ok = csrf && !strcmp(csrf, sess->csrf);
+    uid = sess->uid;
+    pthread_mutex_unlock(&uruk_mu);
+    uruk_session_unref(sess);
+    if (!csrf_ok) return uruk_json_error(403, "bad CSRF token");
+    const char* origin = uruk_hdr(q, "Origin");
+    const char* host = uruk_hdr(q, "Host");
+    if (origin && *origin && host) {
+      const char* auth = strstr(origin, "://");
+      auth = auth ? auth + 3 : origin;
+      const char* slash = strchr(auth, '/');
+      char* ohost = uruk_strndup(auth, slash ? (size_t)(slash - auth) : strlen(auth));
+      int same = uruk_ieq(ohost, host);
+      free(ohost);
+      if (!same) return uruk_json_error(403, "cross-origin request refused");
+    }
   }
   char* why = 0;
   const char* state = uruk_job_cancel_http(id, uid, &why);
@@ -970,6 +1054,25 @@ static UrukResp* uruk_job_cancel_end(UrukHttpReq* q, long long id) {
   UrukResp* r = uruk_json_owned(200, uruk_fmt("{\"ok\":true,\"state\":%s}", qs));
   free(qs);
   return r;
+}
+/* The rows this session has actually seen form the outer scope of an open
+   stream.  A job may publish only when its resource scope is a subset of
+   this set; `uruk_scope_authorized` then rechecks current ownership. */
+static void uruk_stream_scope(UrukHttpReq* q, char* out, size_t outn) {
+  if (!outn) return;
+  out[0] = 0;
+  char* sid = uruk_cookie(q, "uruk_sid");
+  UrukSession* session = uruk_session_get(sid);
+  free(sid);
+  if (!session) return;
+  UrukSeen seen[URUK_SESSION_SEEN];
+  int n = 0;
+  pthread_mutex_lock(&uruk_mu);
+  n = session->nseen;
+  memcpy(seen, session->seen, sizeof(seen));
+  pthread_mutex_unlock(&uruk_mu);
+  uruk_scope_into_seen(seen, n, out, outn);
+  uruk_session_unref(session);
 }
 /* GET /_uruk/stream: the event stream (server-sent events) of the
    requester's jobs — one channel for every mounted component. The
@@ -1021,16 +1124,19 @@ static int uruk_stream_path_status(UrukHttpReq* q, long long uid) {
       long long id = strtoll(text, &end, 10);
       if (errno || end == text || *end) continue;
       for (int i = 0; i < n; i++) {
-        if (seen[i].id != id) continue;
+        if (seen[i].id != id || strcmp(seen[i].route, rt->pattern) != 0) continue;
         UrukRowInfo info;
         uruk_row_info(seen[i].m, id, &info);
-        if (!info.exists || !seen[i].m->has_owner || info.owner == uid) { allowed = 1; break; }
+        if (info.exists && (!seen[i].m->has_owner || info.owner == uid)) { allowed = 1; break; }
       }
     }
     uruk_session_unref(session);
   }
   for (int i = 0; i < nv; i++) free(vals[i]);
   free(page);
+  /* Not every capture is a model row: a route can also carry a job id.
+     One current, route-matching row proves that this principal mounted the
+     page; the job's own scope is checked again for every stream frame. */
   return allowed ? 0 : 403;
 }
 
@@ -1042,6 +1148,10 @@ static UrukResp* uruk_stream_resp(UrukHttpReq* q) {
   UrukResp* r = uruk_resp_new(200, "text/event-stream; charset=utf-8");
   r->stream = 1;
   r->stream_uid = uid;
+  char scope[16384];
+  scope[0] = 0;
+  uruk_stream_scope(q, scope, sizeof scope);
+  r->stream_scope = uruk_strdup(scope);
   char* stream_sid = uruk_cookie(q, "uruk_sid");
   r->stream_sid = uruk_strdup(stream_sid ? stream_sid : "");
   free(stream_sid);
@@ -1075,11 +1185,19 @@ static UrukResp* uruk_handle(UrukHttpReq* q) {
       r->len = strlen(r->body);
       return r;
     }
+    if (!strcmp(rest, "client-module.js")) {
+      if (!uruk_client_module) return uruk_text_response(404, "no generated client module is configured");
+      UrukResp* r = uruk_resp_new(200, "application/javascript; charset=utf-8");
+      free(r->body);
+      r->body = uruk_strdup(uruk_client_module);
+      r->len = strlen(r->body);
+      return r;
+    }
     if (!strcmp(rest, "login")) return strcmp(q->method, "POST") ? uruk_text_response(405, "POST to sign in") : uruk_login(q);
     if (!strcmp(rest, "logout")) return strcmp(q->method, "POST") ? uruk_text_response(405, "POST to sign out") : uruk_logout(q);
     if (uruk_starts(rest, "action/")) return strcmp(q->method, "POST") ? uruk_json_error(405, "an action is a POST") : uruk_do_action(q, rest + 7);
     if (!strcmp(rest, "stream")) {
-      if (strcmp(q->method, "GET") && strcmp(q->method, "HEAD")) return uruk_json_error(405, "the event stream is a GET");
+      if (strcmp(q->method, "GET")) return uruk_json_error(405, "the event stream is a GET");
       return uruk_stream_resp(q);
     }
     {

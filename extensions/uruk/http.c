@@ -26,6 +26,7 @@ typedef struct UrukResp {
   int stream; /* 1: the event stream — http.c sends the events until the client goes away (page.c marks it) */
   long long stream_uid;    /* whose jobs the stream carries */
   char* stream_sid;        /* the session that authorized this stream */
+  char* stream_scope;      /* the rows this stream's session has seen */
   long long stream_cursor; /* the event id to resume from (Last-Event-ID) */
 } UrukResp;
 typedef struct UrukConn { int fd; char* buf; size_t len, cap; int timed_out; } UrukConn;
@@ -245,7 +246,7 @@ static void uruk_send_all(int fd, const char* p, size_t n) {
 /* `head_only` (a HEAD request): the headers with the body's length, no body */
 static void uruk_send_response(int fd, int keep_alive, UrukResp* r, int head_only) {
   char* head = uruk_fmt("HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-                        "X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\nConnection: %s\r\n%s\r\n",
+                        "X-Content-Type-Options: nosniff\r\nX-Uruk-Contract: 1\r\nReferrer-Policy: same-origin\r\nConnection: %s\r\n%s\r\n",
                         r->status, uruk_status_text(r->status), r->ctype, r->len, keep_alive ? "keep-alive" : "close",
                         r->headers ? r->headers : "");
   uruk_send_all(fd, head, strlen(head));
@@ -271,6 +272,7 @@ static void uruk_resp_free(UrukResp* r) {
   free(r->headers);
   free(r->ctype_owned);
   free(r->stream_sid);
+  free(r->stream_scope);
   free(r);
 }
 
@@ -298,7 +300,7 @@ static void uruk_stream_conn(int fd, UrukResp* r) {
   static const char head[] =
       "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
       "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
-      "Connection: keep-alive\r\n\r\n";
+      "X-Uruk-Contract: 1\r\nConnection: keep-alive\r\n\r\n";
   if (!uruk_stream_send(fd, head, sizeof(head) - 1)) return;
   if (!uruk_stream_send(fd, "retry: 2000\n\n", 13)) return;
   long long cursor = r->stream_cursor;
@@ -308,7 +310,7 @@ static void uruk_stream_conn(int fd, UrukResp* r) {
     UrukBuf frames;
     memset(&frames, 0, sizeof(frames));
     int one;
-    while ((one = uruk_stream_next(r->stream_uid, &cursor, &frames)) > 0) {
+    while ((one = uruk_stream_next(r->stream_uid, &cursor, r->stream_scope, &frames)) > 0) {
     }
     if (one < 0) {
       uruk_buf_free(&frames);
@@ -394,6 +396,21 @@ static void uruk_on_signal(int sig) {
 static void op_uruk_serve(Ctx* cx) {
   uf_ext_send_register(uruk_ext_send);
   uruk_users_init();
+  const char* client_path = getenv("URUK_CLIENT_MODULE");
+  if (client_path && *client_path) {
+    FILE* f = fopen(client_path, "rb");
+    if (!f) uruk_fail("serve: cannot read URUK_CLIENT_MODULE '%s'", client_path);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); uruk_fail("serve: cannot seek URUK_CLIENT_MODULE '%s'", client_path); }
+    long n = ftell(f);
+    if (n < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); uruk_fail("serve: cannot size URUK_CLIENT_MODULE '%s'", client_path); }
+    char* text = (char*)malloc((size_t)n + 1);
+    if (!text) { fclose(f); die("uruk: out of memory"); }
+    size_t got = fread(text, 1, (size_t)n, f);
+    fclose(f);
+    if (got != (size_t)n) { free(text); uruk_fail("serve: cannot read URUK_CLIENT_MODULE '%s'", client_path); }
+    text[n] = 0;
+    uruk_client_module = text;
+  }
   if (!uruk_nroutes) uruk_fail("serve: nothing to serve — register a page or an api before `ret serve`");
   if (getenv("URUK_DB") || uruk_sup_enabled()) {
     uruk_jobs_boot();

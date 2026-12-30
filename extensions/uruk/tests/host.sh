@@ -163,7 +163,7 @@ check '{"ok":false,"error":"the action'"'"'s arguments must be a JSON object"} [
 
 # ---- 6. a save commits, and the page and the endpoint show it ----
 case "$(act "$A" "$CSRF" '{"draft":"Clay"}' /notes/1)" in
-  '{"ok":true,"changed":1,"html":"<!doctype html>'*' [200]') ok "the save commits one change and answers with the page" ;;
+  '{"ok":true,"changed":1,"contract":1,"html":"<!doctype html>'*' [200]') ok "the save commits one change and answers with the page" ;;
   *) bad "the save commits one change and answers with the page" "$(act "$A" "$CSRF" '{"draft":"Clay"}' /notes/1 | cut -c1-120)" ;;
 esac
 check '{"content":"Clay","bytes":4}' "the JSON endpoint returns the shown values in show order (the document's example)" "$(get -b "$A" "$BASE/api/notes/1")"

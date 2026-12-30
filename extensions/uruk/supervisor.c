@@ -39,7 +39,7 @@ typedef struct UrukSupWeave {
 } UrukSupWeave;
 typedef struct UrukSupSub {
   int weave, arity;
-  char label[256], pool[64], args[URUK_SUP_ARGS], scope[4096], idem[33];
+  char label[256], pool[64], args[URUK_SUP_ARGS], scope[8192], idem[33];
   UrukSupWeave plan;
 } UrukSupSub;
 typedef struct UrukSupWrite {
@@ -49,12 +49,13 @@ typedef struct UrukSupWrite {
 } UrukSupWrite;
 typedef struct UrukSupSeen {
   char model[128];
+  char route[256];
   long long id, revision, at_start;
 } UrukSupSeen;
 typedef struct UrukSupBound {
   long long job;
   char name[256];
-  char scope[4096];
+  char scope[8192];
 } UrukSupBound;
 typedef struct UrukSupAction {
   char name[64], label[256];
@@ -78,6 +79,10 @@ typedef struct UrukSupervisorShared {
   UrukSupChannel channel;
   volatile int ready, defer, shown, fatal;
   int status, uid, in_action;
+  /* The child records the OS identity it actually assumed before it marks
+     the invocation ready.  The parent compares these values instead of
+     racing `/proc/<pid>/status` against a child that may have already exited. */
+  uint32_t actual_uid, actual_euid;
   size_t body_len, headers_len;
   char ctype[64], headers[URUK_SUP_HEADER], body[URUK_SUP_BODY + 1];
   int nwrites;
@@ -115,6 +120,10 @@ static int uruk_label_by_name(const char* name, int arity, Cell* fn);
 
 static int uruk_sup_enabled(void) {
   const char* v = getenv("URUK_SUPERVISOR");
+  return v && *v && strcmp(v, "0") != 0;
+}
+static int uruk_sup_env_flag(const char* name) {
+  const char* v = getenv(name);
   return v && *v && strcmp(v, "0") != 0;
 }
 static UrukSupChannel uruk_sup_request_channel(UrukHttpReq* q) {
@@ -212,22 +221,13 @@ static int uruk_sup_set_identity(void) {
   }
   return 0;
 }
-static int uruk_sup_child_uid_matches(pid_t pid) {
+/* The child records its real/effective uid before publishing `ready`; the
+   parent compares those values, avoiding a /proc race with an exited child. */
+static int uruk_sup_identity_matches(UrukSupervisorShared* s) {
   if (!uruk_sup_identity_required()) return 1;
   uid_t wanted;
   if (uruk_sup_target_uid(&wanted) != 0) return 0;
-  char path[64], data[4096] = "";
-  snprintf(path, sizeof(path), "/proc/%d/status", pid);
-  int fd = open(path, O_RDONLY);
-  if (fd < 0) return 0;
-  ssize_t n = read(fd, data, sizeof(data) - 1);
-  close(fd);
-  if (n <= 0) return 0;
-  data[n] = 0;
-  char* line = strstr(data, "Uid:");
-  unsigned long long real = 0, effective = 0, saved = 0, filesystem = 0;
-  if (!line || sscanf(line, "Uid:%llu %llu %llu %llu", &real, &effective, &saved, &filesystem) != 4) return 0;
-  return real == wanted && effective == wanted && saved == wanted && filesystem == wanted;
+  return s->actual_uid == (uint32_t)wanted && s->actual_euid == (uint32_t)wanted;
 }
 
 /* A supervised child may read, but never write, the parent's ledger.  An
@@ -332,6 +332,7 @@ static void uruk_sup_save_req(UrukReq* r) {
     UrukSeen* v = &r->seen[i];
     UrukSupSeen* d = &s->seen[s->nseen++];
     uruk_sup_text(d->model, sizeof(d->model), v->m->name);
+    uruk_sup_text(d->route, sizeof(d->route), v->route);
     d->id = v->id; d->revision = v->revision; d->at_start = v->at_start;
   }
   s->nsubs = 0;
@@ -428,7 +429,7 @@ static void uruk_sup_seccomp(void) {
 #ifdef __linux__
   struct sock_filter filter[] = {
     BPF_STMT(BPF_LD + BPF_W + BPF_ABS, offsetof(struct seccomp_data, nr)),
-#define URUK_DENY(n) BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (n), 0, 1), BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ERRNO)
+#define URUK_DENY(n) BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (n), 0, 1), BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
 #ifdef __NR_open
     URUK_DENY(__NR_open),
 #endif
@@ -549,13 +550,18 @@ static int uruk_sup_child_setup(void) {
   uruk_sup_reset_locks();
   uruk_sup_capture_initial();
   if (uruk_sup_set_identity() != 0) return -1;
+  if (uruk_sup_shared && uruk_sup_identity_required()) {
+    uruk_sup_shared->actual_uid = (uint32_t)getuid();
+    uruk_sup_shared->actual_euid = (uint32_t)geteuid();
+    __sync_synchronize();
+  }
 #ifdef __linux__
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() == 1) _exit(2);
 #endif
   char* path = uruk_strdup(uruk_env("URUK_DB", "uruk.sqlite3"));
   long memory_budget = uruk_sup_memory();
   long cpu_budget = uruk_sup_cpu();
-  int debug = getenv("URUK_SUPERVISOR_DEBUG") != 0;
+  int debug = uruk_sup_env_flag("URUK_SUPERVISOR_DEBUG");
   clearenv();
   setenv("NK_CAP_CEILING", "", 1);
   setenv("URUK_DB", path, 1);
@@ -764,7 +770,7 @@ static int uruk_sup_wait(pid_t pid, UrukSupervisorShared* s) {
     if (s->apply_request) uruk_sup_handle_apply(s, deadline);
     if (s->ready) {
       int status = 0;
-      if (!uruk_sup_child_uid_matches(pid)) { kill(pid, SIGKILL); waitpid(pid, &status, 0); return 0; }
+      if (!uruk_sup_identity_matches(s)) { kill(pid, SIGKILL); waitpid(pid, &status, 0); return 0; }
       waitpid(pid, &status, 0); return 1;
     }
     int status = 0;
@@ -885,6 +891,7 @@ typedef struct UrukSupWireShared {
   int64_t i;
   double f;
   char* text;
+  uint64_t seq; /* the parent's seqlock value, restored in the child */
 } UrukSupWireShared;
 typedef struct UrukSupSharedSnapshot {
   int count;
@@ -912,9 +919,11 @@ static int uruk_sup_write_shared(int fd) {
     double floating = c.tag == T_FLOAT ? uf_f(c) : 0;
     const char* text = string ? uruk_cstr(c) : "";
     uint32_t len = (uint32_t)strlen(text);
+    uint64_t seq = atomic_load_explicit(&uf_shvars_tbl[i]->seq, memory_order_acquire);
     if (uruk_sup_write_all(fd, &tag, sizeof(tag)) || uruk_sup_write_all(fd, &string, sizeof(string)) ||
         uruk_sup_write_all(fd, &integer, sizeof(integer)) || uruk_sup_write_all(fd, &floating, sizeof(floating)) ||
-        uruk_sup_write_all(fd, &len, sizeof(len)) || (len && uruk_sup_write_all(fd, text, len))) return -1;
+        uruk_sup_write_all(fd, &len, sizeof(len)) || (len && uruk_sup_write_all(fd, text, len)) ||
+        uruk_sup_write_all(fd, &seq, sizeof(seq))) return -1;
   }
   return 0;
 }
@@ -944,6 +953,10 @@ static int uruk_sup_read_shared(int fd, UrukSupSharedSnapshot* snapshot) {
       if (uruk_sup_read_all(fd, v->text, len)) goto fail;
       v->text[len] = 0;
     } else if (len) goto fail;
+    /* The wire format appends the sequence after the optional string, as
+       uruk_sup_write_shared() does.  Reading it before a string desynchronizes
+       every later request on a pooled child. */
+    if (uruk_sup_read_all(fd, &v->seq, sizeof(v->seq))) goto fail;
   }
   return 0;
 fail:
@@ -964,6 +977,10 @@ static int uruk_sup_apply_shared(UrukSupSharedSnapshot* snapshot) {
       c.tag = (int)v->tag; c.i = v->i;
     } else return -1;
     uf_sh_set(uf_shvars_tbl[i], c);
+    /* `uf_sh_set` advances the child's seqlock.  Restore the parent's
+       sequence so the child's later optimistic merge compares against the
+       same baseline the parent still holds. */
+    atomic_store_explicit(&uf_shvars_tbl[i]->seq, v->seq, memory_order_release);
   }
   return 0;
 }
@@ -1044,7 +1061,7 @@ static int uruk_sup_pool_spawn(UrukSupPoolSlot* slot) {
     /* An idle pooled child has no forking request thread to signal.  Its
        private pipe gives EOF when the parent process exits; active children
        install PR_SET_PDEATHSIG in uruk_sup_child_setup after dispatch. */
-    int debug = getenv("URUK_SUPERVISOR_DEBUG") != 0;
+    int debug = uruk_sup_env_flag("URUK_SUPERVISOR_DEBUG");
     char* path = uruk_strdup(uruk_env("URUK_DB", "uruk.sqlite3"));
     uruk_sup_close_fds(path, debug, fds[0]);
     const char* preserved[] = {
@@ -1226,6 +1243,8 @@ static UrukWeavePlan* uruk_sup_weave_plan(UrukSupWeave* w) {
 }
 
 static void uruk_sup_free_req(UrukReq* r) {
+  free(r->seen);
+  r->seen = 0;
   for (int i = 0; i < r->nwrites; i++) uruk_value_clear(&r->writes[i].v);
   for (int i = 0; i < r->nsubs; i++) {
     free(r->subs[i].label); free(r->subs[i].pool); free(r->subs[i].args); free(r->subs[i].scope);
@@ -1249,16 +1268,22 @@ static void uruk_sup_merge_session(UrukHttpReq* q, UrukSupervisorShared* s, int 
     uruk_row_info(m, id, &info);
     if (info.exists && m->has_owner && (!uid || info.owner != uid)) continue;
     long long at_start = info.revision;
+    char route[256];
+    route[0] = 0;
+    uruk_sup_text(route, sizeof route, s->seen[i].route);
     pthread_mutex_lock(&uruk_mu);
     for (int k = 0; k < session->nseen; k++) {
       if (session->seen[k].m == m && session->seen[k].id == id) {
         at_start = session->seen[k].revision;
+        if (!route[0]) uruk_sup_text(route, sizeof route, session->seen[k].route);
         break;
       }
     }
     pthread_mutex_unlock(&uruk_mu);
     seen[n].m = m; seen[n].id = id;
-    seen[n].revision = info.revision; seen[n].at_start = at_start; n++;
+    seen[n].revision = info.revision; seen[n].at_start = at_start;
+    uruk_sup_text(seen[n].route, sizeof seen[n].route, route);
+    n++;
   }
   uruk_session_merge(session, seen, n);
   uruk_session_unref(session);
@@ -1403,6 +1428,8 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
   if (s->uid != (int)uruk_session_uid(q)) return 403;
   UrukReq r;
   memset(&r, 0, sizeof(r));
+  r.seen = (UrukSeen*)calloc(URUK_REQ_SEEN, sizeof(*r.seen));
+  if (!r.seen) return 500;
   r.cx = main_cx; r.uid = s->uid; r.in_action = action;
   uruk_sup_session_rows(q, r.seen, &r.nseen);
   for (int i = 0; i < s->nwrites; i++) {
@@ -1492,11 +1519,6 @@ static UrukResp* uruk_supervised_handle(UrukHttpReq* q) {
     UrukSupervisorShared* s = 0;
     UrukResp* response = uruk_sup_once(q, &s);
     if (!s) return response;
-    if (uruk_sup_merge_shared(s) != 0) {
-      uruk_resp_free(response);
-      munmap(s, sizeof(*s));
-      return uruk_json_error(500, "the isolated invocation returned an unsupported shared value");
-    }
     if (s->fatal) {
       uruk_resp_free(response);
       munmap(s, sizeof(*s));
@@ -1506,14 +1528,20 @@ static UrukResp* uruk_supervised_handle(UrukHttpReq* q) {
       if (!action) { uruk_resp_free(response); munmap(s, sizeof(*s)); return uruk_json_error(500, "invalid deferred invocation"); }
       int changed = 0;
       int status = uruk_sup_commit(q, s, &changed);
-      uruk_sup_merge_bound(s);
-      uruk_sup_merge_actions(s);
       if (status) {
         UrukResp* error = uruk_json_error(status, s->error[0] ? s->error : "the isolated action could not be committed");
         uruk_resp_free(response);
         munmap(s, sizeof(*s));
         return error;
       }
+      /* A failed commit must not leave shared-variable mutations behind. */
+      if (uruk_sup_merge_shared(s) != 0) {
+        uruk_resp_free(response);
+        munmap(s, sizeof(*s));
+        return uruk_json_error(500, "the isolated invocation returned an unsupported shared value");
+      }
+      uruk_sup_merge_bound(s);
+      uruk_sup_merge_actions(s);
       uruk_resp_free(response);
       munmap(s, sizeof(*s));
       return uruk_sup_action_render(q, changed);
@@ -1521,15 +1549,34 @@ static UrukResp* uruk_supervised_handle(UrukHttpReq* q) {
     if (s->nsubs && !action) {
       int changed = 0;
       int status = uruk_sup_commit(q, s, &changed);
-      uruk_sup_merge_bound(s);
-      uruk_sup_merge_actions(s);
       if (status) {
         UrukResp* error = uruk_json_error(status, s->error[0] ? s->error : "the isolated jobs could not be committed");
         uruk_resp_free(response);
         munmap(s, sizeof(*s));
         return error;
       }
-      if (attempt < 2) { uruk_resp_free(response); munmap(s, sizeof(*s)); continue; }
+      if (attempt < 2) {
+        if (uruk_sup_merge_shared(s) != 0) {
+          uruk_resp_free(response);
+          munmap(s, sizeof(*s));
+          return uruk_json_error(500, "the isolated invocation returned an unsupported shared value");
+        }
+        uruk_sup_merge_bound(s);
+        uruk_sup_merge_actions(s);
+        uruk_resp_free(response);
+        munmap(s, sizeof(*s));
+        continue;
+      }
+    }
+    /* A failed invocation has no authority to change parent shared state. */
+    if (s->status >= 500) {
+      munmap(s, sizeof(*s));
+      return response;
+    }
+    if (uruk_sup_merge_shared(s) != 0) {
+      uruk_resp_free(response);
+      munmap(s, sizeof(*s));
+      return uruk_json_error(500, "the isolated invocation returned an unsupported shared value");
     }
     uruk_sup_merge_session(q, s, s->shown);
     uruk_sup_merge_bound(s);

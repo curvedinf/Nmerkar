@@ -213,7 +213,8 @@ static int uruk_weave_boot(void) {
          uruk_weave_column("steps", "fanout", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("steps", "fanout_parent", "INTEGER NOT NULL DEFAULT 0") &&
          uruk_weave_column("steps", "item_index", "INTEGER NOT NULL DEFAULT -1") &&
-         uruk_weave_column("steps", "terminal", "INTEGER NOT NULL DEFAULT 0");
+         uruk_weave_column("steps", "terminal", "INTEGER NOT NULL DEFAULT 0") &&
+         uruk_weave_column("steps", "completion_seq", "INTEGER NOT NULL DEFAULT 0");
 }
 
 static void uruk_weave_idem(void* ptr, const char* pool, const char* args_json,
@@ -268,8 +269,14 @@ static int uruk_fanout_expand(const char* label, const char* pool, int arity,
     UF_UNPROTECT(); UF_UNPROTECT();
     return 0;
   }
-  if (items->len > 64) {
-    snprintf(err, errn, "fanout input has more than 64 items");
+  long max_items = uruk_env_long("URUK_FANOUT_MAX_ITEMS", 1024);
+  if (max_items <= 0) {
+    snprintf(err, errn, "URUK_FANOUT_MAX_ITEMS must be positive");
+    UF_UNPROTECT(); UF_UNPROTECT();
+    return 0;
+  }
+  if (items->len > (uint64_t)max_items) {
+    snprintf(err, errn, "fanout input has more than %ld items (URUK_FANOUT_MAX_ITEMS)", max_items);
     UF_UNPROTECT(); UF_UNPROTECT();
     return 0;
   }
@@ -365,7 +372,7 @@ static int uruk_fanout_finish_parent(long long job, long long finished) {
   memset(&b, 0, sizeof(b));
   uruk_buf_puts(&b, "[");
   int first = 1;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT result FROM steps WHERE fanout_parent=? ORDER BY item_index", -1, &q, 0) == SQLITE_OK) {
+  if (sqlite3_prepare_v2(uruk_db, "SELECT result FROM steps WHERE fanout_parent=? ORDER BY CASE WHEN completion_seq>0 THEN completion_seq ELSE 1000000000 + item_index END", -1, &q, 0) == SQLITE_OK) {
     sqlite3_bind_int64(q, 1, parent);
     while (sqlite3_step(q) == SQLITE_ROW) {
       if (!first) uruk_buf_puts(&b, ",");
@@ -755,15 +762,13 @@ finish:
       error = uruk_fmt("the result cannot be encoded as JSON: %s", uf_die_last());
     }
   }
-  if (ok) {
-    UrukJobInfo ji;
-    if (uruk_job_info(c->job, &ji)) {
-      cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
-      uruk_job_info_free(&ji);
-    }
+  UrukJobInfo ji;
+  if (uruk_job_info(c->job, &ji)) {
+    cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
+    uruk_job_info_free(&ji);
   }
   if (ok && !cancelled) uruk_step_finish(c->step, c->token, result_json, 0);
-  else if (ok && cancelled) uruk_step_finish(c->step, c->token, 0, 1);
+  else if (cancelled) uruk_step_finish(c->step, c->token, 0, 1);
   else {
     if (!error || !*error) {
       free(error);

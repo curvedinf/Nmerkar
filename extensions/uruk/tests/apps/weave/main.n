@@ -14,6 +14,9 @@ use "uruk"
 0 counted!
 0 s0!
 0 proofdue!
+0 fanout_s0!
+fanout_due: ret now fanout_s0 1000000000 add lt
+fanout_step: ret
 
 ; ---- read-only worker operations, registered before `ret serve` ----
 ; a worker owns the resources for the operations registered in its pool
@@ -23,7 +26,12 @@ spellcount: text!
 gramcount: text!
   ret text loose "b" split length 1 sub strict
 wdouble: n!
+  n loose 1 eq loose wslow_body if
   ret n loose 2 mul strict
+wslow_body:
+  now fanout_s0!
+  fanout_due fanout_step while
+  ret
 "spelling" spellcount worker
 "grammar" gramcount worker
 "double" wdouble worker

@@ -191,6 +191,16 @@ static void uruk_model_free(UrukModel* m) {
    has an integer `id` (its key) and a `revision`, and a model with an
    `owner` field keeps each row to that principal (SPEC uruk: "the owner
    rule"). A registration belongs to startup, before `ret serve`. */
+static int uruk_ident_ok(const char* s) {
+  if (!s || !*s || strlen(s) > 63) return 0;
+  unsigned char c = (unsigned char)s[0];
+  if (!(isalpha(c) || c == '_')) return 0;
+  for (const char* p = s + 1; *p; p++) {
+    c = (unsigned char)*p;
+    if (!(isalnum(c) || c == '_')) return 0;
+  }
+  return 1;
+}
 static void op_uruk_model(Ctx* cx) {
   if (uruk_serving) uruk_fail("model: register models before `ret serve`");
   Cell schema = pop(cx), namec = pop(cx);
@@ -198,6 +208,7 @@ static void op_uruk_model(Ctx* cx) {
   if (!s) uruk_fail("model: the field schema must be a dict { field type ... }");
   const char* name = uruk_cstr(namec);
   if (!*name) uruk_fail("model: a model needs a name");
+  if (!uruk_ident_ok(name)) uruk_fail("model: a model name must be an identifier of at most 63 characters");
   UrukModel* m = (UrukModel*)calloc(1, sizeof(UrukModel));
   if (!m) die("uruk: out of memory");
   int cap = 8;
@@ -217,6 +228,7 @@ static void op_uruk_model(Ctx* cx) {
     const char* ft = uruk_cstr(s->vals[i]);
     int tag = uruk_type_tag(ft);
     if (!*fn) snprintf(buf, sizeof(buf), "model %s: a field needs a name", name);
+    else if (!uruk_ident_ok(fn)) snprintf(buf, sizeof(buf), "model %s: field name '%s' must be an identifier of at most 63 characters", name, fn);
     else if (!strcmp(fn, "id") || !strcmp(fn, "revision"))
       snprintf(buf, sizeof(buf), "model %s: '%s' is implicit (the key and the revision) and cannot be declared", name, fn);
     else if (uruk_model_field(m, fn) >= 0) snprintf(buf, sizeof(buf), "model %s: field '%s' is declared twice", name, fn);
@@ -434,6 +446,7 @@ static void uruk_req_note(UrukReq* r, UrukModel* m, long long id, long long revi
   if (s) {
     s->revision = revision;
     s->current = 1;
+    if (r->route) snprintf(s->route, sizeof s->route, "%s", r->route->pattern);
     return;
   }
   if (r->nseen == URUK_REQ_SEEN) uruk_fail("too many records in one request (%d)", URUK_REQ_SEEN);
@@ -443,6 +456,7 @@ static void uruk_req_note(UrukReq* r, UrukModel* m, long long id, long long revi
   s->revision = revision;
   s->at_start = -1;
   s->current = 1;
+  if (r->route) snprintf(s->route, sizeof s->route, "%s", r->route->pattern);
 }
 /* mark a row the request has just written, even when it was already in the
    session's inherited revision set. */
@@ -457,34 +471,77 @@ static void uruk_req_touch(UrukReq* r, UrukModel* m, long long id) {
    can currently reach. Before a frame is published, the job's scope is
    checked against the stream's scope and against the row's current owner, so
    a revoked viewer cannot keep receiving a result through an old stream. */
+/* Validate the complete encoding before using it as an authorization
+   boundary.  In particular, an overlong or unterminated token must not be
+   mistaken for the end of a scope and silently ignored. */
+static int uruk_scope_valid(const char* scope) {
+  if (!scope || !*scope) return 1;
+  const char* p = scope;
+  while (*p) {
+    const char* e = strchr(p, ';');
+    if (!e) return 0;
+    size_t n = (size_t)(e - p) + 1;
+    if (n >= 192) return 0;
+    char token[192];
+    memcpy(token, p, n);
+    token[n] = 0;
+    char* hash = strrchr(token, '#');
+    if (!hash || hash == token || !hash[1] || hash[1] == ';') return 0;
+    *hash = 0;
+    if (!uruk_ident_ok(token)) return 0;
+    char* end = 0;
+    errno = 0;
+    long long id = strtoll(hash + 1, &end, 10);
+    if (errno || end == hash + 1 || !end || *end != ';' || id <= 0) return 0;
+    char canonical[32];
+    snprintf(canonical, sizeof canonical, "%lld;", id);
+    if (strcmp(hash + 1, canonical) != 0) return 0;
+    p = e + 1;
+  }
+  return 1;
+}
 static int uruk_scope_token(const char** p, char* out, size_t outn) {
   const char* s = *p;
   if (!s || !*s) return 0;
   const char* e = strchr(s, ';');
-  size_t n = e ? (size_t)(e - s) + 1 : strlen(s);
-  if (n >= outn) n = outn - 1;
+  /* A token without its terminator is malformed, not a prefix of a valid
+     one.  Failing closed here is safer than letting a partial token match
+     or merge. */
+  if (!e) return 0;
+  size_t n = (size_t)(e - s) + 1;
+  if (n >= outn) return 0;
   memcpy(out, s, n);
   out[n] = 0;
   *p = e ? e + 1 : s + strlen(s);
   return 1;
 }
+/* Tokens are whole `Model#id;` entries.  A substring match is unsafe:
+   `XNote#1;` would otherwise make a later `Note#1;` token look present and
+   a scope merge could silently drop the row that must be reauthorized. */
 static int uruk_scope_has(const char* scope, const char* token) {
-  return scope && strstr(scope, token) != 0;
+  if (!uruk_scope_valid(scope)) return 0;
+  const char* p = scope;
+  char candidate[192];
+  while (uruk_scope_token(&p, candidate, sizeof candidate))
+    if (strcmp(candidate, token) == 0) return 1;
+  return 0;
 }
 static int uruk_scope_subset(const char* stream, const char* job) {
+  if (!uruk_scope_valid(stream) || !uruk_scope_valid(job)) return 0;
   const char* p = job ? job : "";
   char token[192];
   while (uruk_scope_token(&p, token, sizeof token))
     if (!uruk_scope_has(stream, token)) return 0;
   return 1;
 }
-static void uruk_scope_merge_into(const char* a, const char* b, char* out, size_t outn) {
-  if (!outn) return;
+static int uruk_scope_merge_into(const char* a, const char* b, char* out, size_t outn) {
+  if (!outn) return 0;
   out[0] = 0;
+  if (!uruk_scope_valid(a) || !uruk_scope_valid(b)) return 0;
   size_t used = 0;
   if (a) {
     size_t n = strlen(a);
-    if (n >= outn) n = outn - 1;
+    if (n >= outn) return 0;
     memcpy(out, a, n);
     out[n] = 0;
     used = n;
@@ -494,13 +551,35 @@ static void uruk_scope_merge_into(const char* a, const char* b, char* out, size_
   while (uruk_scope_token(&p, token, sizeof token)) {
     if (uruk_scope_has(out, token)) continue;
     size_t n = strlen(token);
-    if (used + n >= outn) break;
+    if (used + n >= outn) return 0;
     memcpy(out + used, token, n);
     used += n;
     out[used] = 0;
   }
+  return 1;
+}
+/* Build the scope of rows a session has actually seen.  The event stream
+   uses this as the outer boundary: a job may publish only when every row
+   named by its scope is also in the stream's seen-row scope, and every such
+   row still belongs to the stream's principal. */
+static void uruk_scope_into_seen(const UrukSeen* seen, int n, char* out, size_t outn) {
+  if (!outn) return;
+  out[0] = 0;
+  size_t used = 0;
+  for (int i = 0; i < n; i++) {
+    char token[192];
+    int w = snprintf(token, sizeof token, "%s#%lld;", seen[i].m->name, seen[i].id);
+    if (w < 0 || (size_t)w >= sizeof token) continue;
+    if (uruk_scope_has(out, token)) continue;
+    size_t len = strlen(token);
+    if (used + len >= outn) break;
+    memcpy(out + used, token, len);
+    used += len;
+    out[used] = 0;
+  }
 }
 static int uruk_scope_authorized(long long uid, const char* scope) {
+  if (!uruk_scope_valid(scope)) return 0;
   const char* p = scope ? scope : "";
   char token[192];
   while (uruk_scope_token(&p, token, sizeof token)) {
@@ -536,12 +615,22 @@ static void uruk_req_scope_into(UrukReq* r, char* out, size_t outn) {
     if (r->seen[i].current) current[n++] = &r->seen[i];
   qsort(current, (size_t)n, sizeof current[0], uruk_scope_cmp);
   size_t used = 0;
-  for (int i = 0; i < n && used + 1 < outn; i++) {
+  int i = 0;
+  for (; i < n && used + 1 < outn; i++) {
     if (i && current[i - 1]->m == current[i]->m && current[i - 1]->id == current[i]->id) continue;
     int w = snprintf(out + used, outn - used, "%s#%lld;", current[i]->m->name, current[i]->id);
-    if (w < 0) break;
-    if ((size_t)w >= outn - used) { used = outn - 1; break; }
+    if (w < 0 || (size_t)w >= outn - used) {
+      /* Never turn an incomplete scope into an empty or valid prefix: an
+         authorization check must fail closed when the buffer is too small. */
+      out[0] = '\x1f';
+      if (outn > 1) out[1] = 0;
+      return;
+    }
     used += (size_t)w;
+  }
+  if (i < n) {
+    out[0] = '\x1f';
+    if (outn > 1) out[1] = 0;
   }
 }
 

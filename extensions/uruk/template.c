@@ -48,12 +48,18 @@ typedef struct UrukVal {
   Cell v;
   char* msg; /* the error, when kind is 2 */
 } UrukVal;
+typedef struct UrukFallback { char* tag; char* pending; char* error; } UrukFallback;
 typedef struct UrukTpl {
   UrukReq* r;
   Ctx* cx;
   char** exprs; /* the page's expression table, in first-use order */
   int nexprs;
   char* err; /* the first expression that failed; the render goes on, and fails once at the end */
+  /* `pending`/`error` attributes on an enclosing element provide the text
+     shown while a binding is not ready.  The renderer is a single pass, so
+     keep a small stack of the enclosing elements' fallback strings. */
+  UrukFallback fallback[64];
+  int nfallback;
 } UrukTpl;
 typedef struct UrukOp { const char* name; void (*fn)(Ctx*); int arity; } UrukOp;
 static const UrukOp uruk_ops[] = {
@@ -74,9 +80,44 @@ static int uruk_expr_id(UrukTpl* t, const char* text, size_t n) {
 }
 static void uruk_tpl_free(UrukTpl* t) {
   for (int i = 0; i < t->nexprs; i++) free(t->exprs[i]);
+  for (int i = 0; i < t->nfallback; i++) {
+    free(t->fallback[i].tag);
+    free(t->fallback[i].pending);
+    free(t->fallback[i].error);
+  }
   free(t->exprs);
   free(t->err);
   memset(t, 0, sizeof(*t));
+}
+static void uruk_tpl_push_fallback(UrukTpl* t, const char* tag, const char* pending, const char* error) {
+  if (t->nfallback >= 64) return;
+  UrukFallback* f = &t->fallback[t->nfallback++];
+  f->tag = uruk_strdup(tag);
+  f->pending = pending && *pending ? uruk_strdup(pending) : 0;
+  f->error = error && *error ? uruk_strdup(error) : 0;
+}
+static void uruk_tpl_pop_fallback(UrukTpl* t) {
+  if (!t->nfallback) return;
+  t->nfallback--;
+  free(t->fallback[t->nfallback].tag);
+  free(t->fallback[t->nfallback].pending);
+  free(t->fallback[t->nfallback].error);
+  t->fallback[t->nfallback].tag = 0;
+  t->fallback[t->nfallback].pending = 0;
+  t->fallback[t->nfallback].error = 0;
+}
+/* A close tag pops only the fallback of the element it closes.  Other
+   elements may nest inside an element that supplied a fallback. */
+static void uruk_tpl_pop_fallback_tag(UrukTpl* t, const char* tag, size_t n) {
+  if (!t->nfallback) return;
+  UrukFallback* f = &t->fallback[t->nfallback - 1];
+  if (strlen(f->tag) == n && !strncasecmp(f->tag, tag, n)) uruk_tpl_pop_fallback(t);
+}
+static const char* uruk_tpl_fallback(UrukTpl* t, int error) {
+  if (!t->nfallback) return 0;
+  UrukFallback* f = &t->fallback[t->nfallback - 1];
+  const char* s = error ? f->error : f->pending;
+  return s && *s ? s : 0;
 }
 static UrukVal uruk_val(Cell v) { UrukVal r; r.kind = 0; r.v = v; r.msg = 0; return r; }
 static UrukVal uruk_pending(void) { UrukVal r; memset(&r, 0, sizeof(r)); r.kind = 1; return r; }
@@ -255,7 +296,8 @@ static int uruk_interpolate(UrukTpl* t, UrukBuf* out, const char* s, size_t n, i
       int id = uruk_expr_id(t, s + i + 1, (size_t)close - i - 1);
       if (first < 0) first = id;
       UrukVal v = uruk_eval(t, t->exprs[id], strlen(t->exprs[id]));
-      if (v.kind == 2) {
+      const char* fallback = v.kind == 1 ? uruk_tpl_fallback(t, 0) : v.kind == 2 ? uruk_tpl_fallback(t, 1) : 0;
+      if (v.kind == 2 && !fallback) {
         if (!t->err) {
           char* m = uruk_fmt("{%s}: %s", t->exprs[id], v.msg);
           free(v.msg);
@@ -263,12 +305,22 @@ static int uruk_interpolate(UrukTpl* t, UrukBuf* out, const char* s, size_t n, i
           t->err = v.msg;
           v.msg = 0;
         }
-      } else if (v.kind == 1) {
-        /* not ready yet (a ticket): an empty marked span, or nothing in an attribute; the client fills it when the value arrives */
+      } else if (v.kind == 1 || v.kind == 2) {
+        /* not ready yet (a ticket), or failed with an enclosing fallback:
+           show the element's `pending`/`error` text.  With no fallback a
+           pending value is an empty marked span; an error remains a page
+           failure. */
+        const char* text = fallback ? fallback : "";
         if (!attribute) {
-          char* pending = uruk_fmt("<span data-uruk-b=\"%d\" data-uruk-p=\"1\"></span>", id);
-          uruk_buf_puts(out, pending);
-          free(pending);
+          char* open = v.kind == 1
+            ? uruk_fmt("<span data-uruk-b=\"%d\" data-uruk-p=\"1\">", id)
+            : uruk_fmt("<span data-uruk-b=\"%d\">", id);
+          uruk_buf_puts(out, open);
+          free(open);
+          uruk_escape_into(out, text, 0);
+          uruk_buf_puts(out, "</span>");
+        } else {
+          uruk_escape_into(out, text, 1);
         }
       } else {
         char* shown = uruk_display(t->cx, v.v);
@@ -328,6 +380,11 @@ static char* uruk_unbrace(const char* s) {
   while (n && isspace((unsigned char)s[n - 1])) n--;
   if (n >= 2 && s[0] == '{' && s[n - 1] == '}') return uruk_strndup(s + 1, n - 2);
   return uruk_strndup(s, n);
+}
+static const char* uruk_attr_value(UrukAttr* attrs, int n, const char* name) {
+  for (int i = 0; i < n; i++)
+    if (!strcmp(attrs[i].name, name)) return attrs[i].value;
+  return 0;
 }
 /* the open tag at s[i] ('<'), rewritten into `out`. Returns the index
    after the element: a text element's or a raw-text element's content and
@@ -399,6 +456,15 @@ static size_t uruk_open_tag(UrukTpl* t, UrukBuf* out, const char* s, size_t n, s
     j++;
   }
   if (j < n && s[j] == '>') j++;
+  int fallback_pushed = 0;
+  if (!selfclosing) {
+    const char* pending_text = uruk_attr_value(attrs, na, "pending");
+    const char* error_text = uruk_attr_value(attrs, na, "error");
+    if ((pending_text && *pending_text) || (error_text && *error_text)) {
+      uruk_tpl_push_fallback(t, tag, pending_text, error_text);
+      fallback_pushed = 1;
+    }
+  }
   /* a text element's content first: its mark goes into the open tag */
   UrukBuf content;
   memset(&content, 0, sizeof(content));
@@ -452,6 +518,7 @@ static size_t uruk_open_tag(UrukTpl* t, UrukBuf* out, const char* s, size_t n, s
         uruk_buf_free(&content);
         uruk_buf_free(&ev);
         uruk_buf_free(&ab);
+        if (fallback_pushed) uruk_tpl_pop_fallback(t);
         out->n = mark;
         out->p[mark] = 0;
         return textel || raw ? after : j;
@@ -508,6 +575,7 @@ static size_t uruk_open_tag(UrukTpl* t, UrukBuf* out, const char* s, size_t n, s
   uruk_buf_free(&ev);
   uruk_buf_free(&ab);
   free(tag);
+  if (fallback_pushed && (textel || raw)) uruk_tpl_pop_fallback(t);
   return textel || raw ? after : j;
 }
 /* the template into `out` */
@@ -538,6 +606,9 @@ static void uruk_render_tpl(UrukTpl* t, UrukBuf* out, const char* s) {
     if (s[i + 1] == '/') {
       const char* e = strchr(s + i, '>');
       size_t end = e ? (size_t)(e - s) + 1 : n;
+      size_t name0 = i + 2, name1 = name0;
+      while (name1 < end && s[name1] != '>' && !isspace((unsigned char)s[name1])) name1++;
+      uruk_tpl_pop_fallback_tag(t, s + name0, name1 - name0);
       uruk_buf_add(out, s + i, end - i);
       i = end;
       continue;

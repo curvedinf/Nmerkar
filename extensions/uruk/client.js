@@ -128,6 +128,7 @@
      exposed actions) keep their own pending and error. */
   function hydrate(d) {
     if (d && d.actionSchemas) D.actionSchemas = d.actionSchemas;
+    if (d && d.contract !== undefined) D.contract = d.contract;
     var bindings = (d && d.bindings) || {};
     var actions = {};
     var list = (d && d.actions) || [];
@@ -166,6 +167,12 @@
   function handleStreamEvent(ev) {
     var d;
     try { d = parseJSON(ev.data); } catch (e) { return; }
+    if (d && d.contract !== undefined && Number(d.contract) !== Number(D.contract || 1)) {
+      /* the server has moved to a newer contract: get a fresh page rather
+         than applying an incompatible patch */
+      refreshStreamPage();
+      return;
+    }
     var id = Number(ev.lastEventId || (d && d.id) || streamCursor);
     if (id > streamCursor) {
       streamCursor = id;
@@ -246,6 +253,10 @@
         }
       }).then(function (r) {
         r._status = res.status;
+        if (r.contract !== undefined && Number(r.contract) !== Number(D.contract || 1)) {
+          /* ask for a fresh page rather than applying an incompatible patch */
+          r.reload = true;
+        }
         return r;
       });
     }).then(function (r) {

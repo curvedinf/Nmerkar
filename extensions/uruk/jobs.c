@@ -236,32 +236,59 @@ static Cell uruk_target_new(Cell fn, const char* pool) {
 #define URUK_BOUND 512
 static struct { long long job; char* name; char* scope; } uruk_bound[URUK_BOUND];
 static int uruk_nbound;
+static int uruk_bound_next; /* ring position when the fixed table is full */
 static pthread_mutex_t uruk_bound_mu = PTHREAD_MUTEX_INITIALIZER;
 static void uruk_bound_set(long long job, const char* name, const char* scope) {
   pthread_mutex_lock(&uruk_bound_mu);
   int at = -1;
   for (int i = 0; i < uruk_nbound; i++)
     if (uruk_bound[i].job == job) at = i;
-  if (at < 0 && uruk_nbound < URUK_BOUND) at = uruk_nbound++;
+  if (at < 0) {
+    if (uruk_nbound < URUK_BOUND) at = uruk_nbound++;
+    else {
+      /* A bounded table is enough for the live page set: once full, evict
+         the oldest slot rather than silently losing every later patch. */
+      at = uruk_bound_next % URUK_BOUND;
+      uruk_bound_next++;
+    }
+  }
   if (at >= 0) {
+    int same_job = uruk_bound[at].job == job;
+    const char* old_scope = same_job && uruk_bound[at].scope ? uruk_bound[at].scope : "";
     char merged[16384];
     merged[0] = 0;
-    uruk_scope_merge_into(uruk_bound[at].scope ? uruk_bound[at].scope : "", scope ? scope : "", merged, sizeof merged);
+    int scope_ok = uruk_scope_merge_into(old_scope, scope ? scope : "", merged, sizeof merged);
     free(uruk_bound[at].name);
-    free(uruk_bound[at].scope);
     uruk_bound[at].job = job;
     uruk_bound[at].name = uruk_strdup(name);
-    uruk_bound[at].scope = uruk_strdup(merged);
+    if (scope_ok) {
+      free(uruk_bound[at].scope);
+      uruk_bound[at].scope = uruk_strdup(merged);
+    } else if (!same_job) {
+      /* An evicted slot belongs to a different job; never carry its scope
+         into this one when the new scope cannot be merged safely. */
+      free(uruk_bound[at].scope);
+      uruk_bound[at].scope = 0;
+    }
   }
   pthread_mutex_unlock(&uruk_bound_mu);
 }
-static const char* uruk_bound_get(long long job) {
-  const char* name = 0;
+/* Copy the binding name while the mutex is held: `uruk_bound_set()` may
+   replace and free the old name from another thread at any time. */
+static int uruk_bound_get(long long job, char* out, size_t outn) {
+  int found = 0;
+  if (!outn) return 0;
+  out[0] = 0;
   pthread_mutex_lock(&uruk_bound_mu);
-  for (int i = 0; i < uruk_nbound && !name; i++)
-    if (uruk_bound[i].job == job) name = uruk_bound[i].name;
+  for (int i = 0; i < uruk_nbound; i++) {
+    if (uruk_bound[i].job == job) {
+      snprintf(out, outn, "%s", uruk_bound[i].name ? uruk_bound[i].name : "");
+      found = 1;
+      break;
+    }
+  }
   pthread_mutex_unlock(&uruk_bound_mu);
-  return name;
+  return found;
 }
 
 /* ================= pools and threads ================= */
@@ -536,6 +563,16 @@ static void uruk_fnv(const char* s, unsigned long long* h) {
     *h *= 1099511628211ULL;
   }
 }
+/* Hash one length-delimited field.  Separators inside a draft are data, not
+   framing: two different writes must never produce the same operation key. */
+static void uruk_fnv_part(const char* s, unsigned long long* h) {
+  size_t n = s ? strlen(s) : 0;
+  for (int i = 0; i < 8; i++) {
+    *h ^= (unsigned char)((unsigned long long)n >> (i * 8));
+    *h *= 1099511628211ULL;
+  }
+  if (s) uruk_fnv(s, h);
+}
 static void uruk_idem_hex(unsigned long long h, char* out /*33*/) {
   static const char hex[] = "0123456789abcdef";
   for (int i = 0; i < 16; i++) out[i] = hex[(h >> ((15 - i) * 4)) & 15];
@@ -555,13 +592,26 @@ static void uruk_job_idem(const char* label, const char* pool, const char* args_
   if (r && r->in_action && r->nwrites) {
     for (int i = 0; i < r->nwrites; i++) {
       UrukWrite* w = &r->writes[i];
-      char one[600];
-      int used = snprintf(one, sizeof(one), "\x1f%s.%s=%lld:", w->m->name, w->m->fields[w->field].name, w->id);
-      if (used < 0) used = 0;
-      if (w->v.tag == URK_STR) snprintf(one + used, sizeof(one) - (size_t)used, "%s", w->v.s ? w->v.s : "");
-      else if (w->v.tag == URK_INT || w->v.tag == URK_BOOL) snprintf(one + used, sizeof(one) - (size_t)used, "%lld", (long long)w->v.i);
-      else snprintf(one + used, sizeof(one) - (size_t)used, "%.17g", w->v.f);
-      uruk_fnv(one, &h);
+      /* Hash the complete value, length-delimited. A fixed formatting
+         buffer silently truncates long drafts, so two different writes with
+         a common prefix can collide on the same operation key (and a very
+         long model/field name can overflow the buffer). */
+      char idbuf[32];
+      char tagbuf[16];
+      snprintf(tagbuf, sizeof(tagbuf), "%d", w->v.tag);
+      uruk_fnv_part(tagbuf, &h);
+      uruk_fnv_part(w->m->name, &h);
+      uruk_fnv_part(w->m->fields[w->field].name, &h);
+      snprintf(idbuf, sizeof(idbuf), "%lld", w->id);
+      uruk_fnv_part(idbuf, &h);
+      if (w->v.tag == URK_STR) uruk_fnv_part(w->v.s ? w->v.s : "", &h);
+      else if (w->v.tag == URK_INT || w->v.tag == URK_BOOL) {
+        snprintf(idbuf, sizeof(idbuf), "%lld", (long long)w->v.i);
+        uruk_fnv_part(idbuf, &h);
+      } else {
+        snprintf(idbuf, sizeof(idbuf), "%.17g", w->v.f);
+        uruk_fnv_part(idbuf, &h);
+      }
     }
   }
   uruk_idem_hex(h, idem);
@@ -707,7 +757,9 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
   char spool[64] = "";
   char* sargs = 0;
   if (sqlite3_prepare_v2(uruk_db, "SELECT s.id,s.job_id,s.label,s.pool,s.arity,s.attempts,j.args,s.args,s.kind,s.fanout,s.terminal,s.task,j.multi,s.deps,s.fanout_parent,s.item_index FROM steps s JOIN jobs j ON j.id=s.job_id"
-                                  " WHERE s.state='queued' AND s.pool=?1 AND j.state IN ('queued','running') ORDER BY j.scheduled,s.id LIMIT 1",
+                                  " WHERE s.state='queued' AND s.pool=?1 AND j.state IN ('queued','running')"
+                                  " AND (s.fanout_parent=0 OR (SELECT COUNT(*) FROM steps c WHERE c.fanout_parent=s.fanout_parent AND c.state='running') < (SELECT fanout FROM steps p WHERE p.id=s.fanout_parent))"
+                                  " ORDER BY j.scheduled,s.id LIMIT 1",
                          -1, &q, 0) != SQLITE_OK) {
     oops = 1;
     goto done;
@@ -838,7 +890,7 @@ static int uruk_step_finish(long long step_id, const char* token, const char* re
   weave_job = sqlite3_column_int(q, 2);
   sqlite3_finalize(q);
   q = 0;
-  if (sqlite3_prepare_v2(uruk_db, "UPDATE steps SET state=?1, result=?2, lease_token=NULL, lease_until=0, updated_at=?3 WHERE id=?4", -1, &up, 0) != SQLITE_OK) goto done;
+  if (sqlite3_prepare_v2(uruk_db, "UPDATE steps SET state=?1, result=?2, lease_token=NULL, lease_until=0, updated_at=?3, completion_seq=CASE WHEN ?1='done' THEN (SELECT COALESCE(MAX(completion_seq),0)+1 FROM steps) ELSE completion_seq END WHERE id=?4", -1, &up, 0) != SQLITE_OK) goto done;
   sqlite3_bind_text(up, 1, cancelled ? "cancelled" : "done", -1, SQLITE_STATIC);
   if (!cancelled) sqlite3_bind_text(up, 2, result_json ? result_json : "null", -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64(up, 3, now);
@@ -988,7 +1040,11 @@ static int uruk_job_cancel(long long job, long long uid, char* err, size_t errn)
   long long owner = sqlite3_column_int64(q, 1);
   sqlite3_finalize(q);
   q = 0;
-  if (uid <= 0 || owner != uid) {
+  /* `uid == -1` is the trusted, no-request context used by a program that
+     submits and inspects its own service jobs before `serve`.  It may touch
+     only uid-0 service jobs; a browser request always supplies a positive
+     uid and must match the job's owner exactly. */
+  if (uid != -2 && ((uid == -1 && owner != 0) || (uid != -1 && (uid <= 0 || owner != uid)))) {
     snprintf(err, errn, "job %lld is not yours", job);
     goto done;
   }
@@ -1095,10 +1151,13 @@ static int uruk_job_info(long long id, UrukJobInfo* out) {
    job; a forged {__uruk_job:id} map must not become a cross-principal read. */
 static void uruk_ticket_require_owner(long long id, const char* op) {
   UrukReq* r = uruk_req;
-  if (!r || r->uid <= 0) uruk_fail("%s: ticket operations need an authenticated request", op);
   UrukJobInfo ji;
   if (!uruk_job_info(id, &ji)) uruk_fail("%s: no job %lld in the ledger", op, id);
-  int ok = ji.uid == r->uid;
+  /* A request always requires its authenticated owner.  With no request we
+     are in the trusted host/program context; that context may inspect only
+     uid-0 service jobs, so a forged map cannot become a cross-principal
+     read. */
+  int ok = r ? (r->uid > 0 && ji.uid == r->uid) : (ji.uid == 0);
   uruk_job_info_free(&ji);
   if (!ok) uruk_fail("%s: job %lld is not yours", op, id);
 }
@@ -1118,7 +1177,10 @@ static void uruk_job_merge_scope(long long id, const char* scope) {
     }
   }
   sqlite3_finalize(q);
-  uruk_scope_merge_into(old, scope, merged, sizeof merged);
+  if (!uruk_scope_merge_into(old, scope, merged, sizeof merged)) {
+    URUK_TX_UNLOCK();
+    return;
+  }
   if (strcmp(old, merged)) {
     sqlite3_stmt* up = 0;
     if (sqlite3_prepare_v2(uruk_db, "UPDATE jobs SET scope=? WHERE id=?", -1, &up, 0) == SQLITE_OK) {
@@ -1406,17 +1468,16 @@ static void uruk_run_claimed(UrukClaimed* c) {
   UF_UNPROTECT();
   uruk_work.live = 0;
   /* a cancellation that arrived while the attempt ran: its result is
-     discarded and the job lands cancelled */
+     discarded and the job lands cancelled — including when the attempt
+     failed, otherwise a cancelled job could be retried to completion. */
   int cancelled = 0;
-  if (ok) {
-    UrukJobInfo ji;
-    if (uruk_job_info(c->job, &ji)) {
-      cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
-      uruk_job_info_free(&ji);
-    }
+  UrukJobInfo ji;
+  if (uruk_job_info(c->job, &ji)) {
+    cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
+    uruk_job_info_free(&ji);
   }
   if (ok && !cancelled) uruk_step_finish(c->step, c->token, result_json, 0);
-  else if (ok && cancelled) uruk_step_finish(c->step, c->token, 0, 1);
+  else if (cancelled) uruk_step_finish(c->step, c->token, 0, 1);
   else uruk_step_retry(c->step, c->token, error);
   free(result_json);
   free(error);
@@ -1581,9 +1642,40 @@ static int uruk_schedule_backlogged(const char* label, const char* pool) {
   return backlog;
 }
 
+static void uruk_prune_ledger(void) {
+  long retention = uruk_env_long("URUK_JOB_RETENTION_MS", 0);
+  if (retention <= 0) return;
+  long long cutoff = uruk_now_ms() - retention;
+  URUK_TX_LOCK();
+  if (sqlite3_exec(uruk_db, "BEGIN IMMEDIATE", 0, 0, 0) != SQLITE_OK) {
+    URUK_TX_UNLOCK();
+    return;
+  }
+  const char* old = "updated_at<? AND state IN ('done','failed','cancelled')";
+  const char* tables[] = { "events", "steps", "jobs" };
+  int ok = 1;
+  for (int k = 0; k < 3; k++) {
+    char sql[512];
+    if (k < 2)
+      snprintf(sql, sizeof sql, "DELETE FROM %s WHERE job_id IN (SELECT id FROM jobs WHERE %s)", tables[k], old);
+    else
+      snprintf(sql, sizeof sql, "DELETE FROM jobs WHERE %s", old);
+    sqlite3_stmt* q = 0;
+    if (sqlite3_prepare_v2(uruk_db, sql, -1, &q, 0) != SQLITE_OK ||
+        sqlite3_bind_int64(q, 1, cutoff) != SQLITE_OK || sqlite3_step(q) != SQLITE_DONE) {
+      ok = 0;
+    }
+    sqlite3_finalize(q);
+    if (!ok) break;
+  }
+  if (!ok || sqlite3_exec(uruk_db, "COMMIT", 0, 0, 0) != SQLITE_OK)
+    sqlite3_exec(uruk_db, "ROLLBACK", 0, 0, 0);
+  URUK_TX_UNLOCK();
+}
 static void* uruk_sched_loop(void* arg) {
   (void)arg;
   while (!uruk_shutdown) {
+    uruk_prune_ledger();
     long long now = uruk_now_ms();
     /* 1. fire the schedules that are due: one job per intended firing
           time (the key names it), the next firing committed with the job */
@@ -2197,7 +2289,7 @@ static void op_uruk_cancel(Ctx* cx) {
   if (!id) uruk_fail("cancel: the ticket is provisional — its action has not committed");
   if (!uruk_jobs_need()) uruk_fail("cancel: the jobs ledger is unavailable");
   char err[256] = "";
-  int state = uruk_job_cancel(id, r ? r->uid : 0, err, sizeof(err));
+  int state = uruk_job_cancel(id, r ? r->uid : -1, err, sizeof(err));
   if (state < 0) uruk_fail("cancel: %s", err);
   pushc(cx, uruk_str(UJ_NAME[state]));
 }
@@ -2277,8 +2369,9 @@ static void uruk_jobs_discard_req(UrukReq* r) {
     free(r->subs[i].label);
     free(r->subs[i].pool);
     free(r->subs[i].args);
+    free(r->subs[i].scope);
     uruk_weave_plan_free(r->subs[i].weave);
-    r->subs[i].label = r->subs[i].pool = r->subs[i].args = 0;
+    r->subs[i].label = r->subs[i].pool = r->subs[i].args = r->subs[i].scope = 0;
     r->subs[i].weave = 0;
   }
   r->nsubs = 0;
@@ -2336,16 +2429,10 @@ static char* uruk_job_json(long long id, long long uid, int* code, char** why) {
     *why = uruk_fmt("no job %lld", id);
     return 0;
   }
-  long long owner = ji.id;
-  URUK_TX_LOCK();
-  sqlite3_stmt* q = 0;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT uid FROM jobs WHERE id=?", -1, &q, 0) == SQLITE_OK) {
-    sqlite3_bind_int64(q, 1, id);
-    if (sqlite3_step(q) == SQLITE_ROW) owner = sqlite3_column_int64(q, 0);
-  }
-  sqlite3_finalize(q);
-  URUK_TX_UNLOCK();
-  if (uid > 0 && owner != uid) {
+  long long owner = ji.uid;
+  /* -1 is the explicit operator context installed by page.c.  No other
+     negative or zero identity may bypass the owner check. */
+  if (uid != -1 && (uid <= 0 || owner != uid)) {
     uruk_job_info_free(&ji);
     *code = 403;
     *why = uruk_fmt("job %lld is not yours", id);
@@ -2353,7 +2440,7 @@ static char* uruk_job_json(long long id, long long uid, int* code, char** why) {
   }
   UrukBuf b;
   memset(&b, 0, sizeof(b));
-  uruk_buf_printf(&b, "{\"id\":%lld,\"state\":\"%s\",\"attempts\":%lld", id, UJ_NAME[ji.state], ji.attempts);
+  uruk_buf_printf(&b, "{\"id\":%lld,\"contract\":1,\"state\":\"%s\",\"attempts\":%lld", id, UJ_NAME[ji.state], ji.attempts);
   if (ji.label) {
     char* q = uruk_json_quote(ji.label);
     uruk_buf_printf(&b, ",\"label\":%s", q);
@@ -2372,6 +2459,7 @@ static char* uruk_job_json(long long id, long long uid, int* code, char** why) {
   }
   uruk_buf_puts(&b, ",\"events\":[");
   URUK_TX_LOCK();
+  sqlite3_stmt* q = 0;
   int first = 1;
   if (sqlite3_prepare_v2(uruk_db, "SELECT id,at,kind,detail FROM events WHERE job_id=? ORDER BY id", -1, &q, 0) == SQLITE_OK) {
     sqlite3_bind_int64(q, 1, id);
@@ -2419,7 +2507,7 @@ static const char* uruk_job_cancel_http(long long id, long long uid, char** why)
    page showed it, the binding). The frame is appended to `b`; `*cursor`
    advances to the event's id — the replay cursor, durable with the
    events. 0 when there is nothing new. */
-static int uruk_stream_next(long long uid, long long* cursor, UrukBuf* b) {
+static int uruk_stream_next(long long uid, long long* cursor, const char* stream_scope, UrukBuf* b) {
   if (!uruk_db_ok) return 0;
   long long eid = 0, job = 0, at = 0;
   char kind[64] = "?";
@@ -2443,7 +2531,9 @@ static int uruk_stream_next(long long uid, long long* cursor, UrukBuf* b) {
   URUK_TX_UNLOCK();
   if (!eid) return 0;
   /* publication is a fresh authorization decision, not a property of the
-     connection that happened to be open when the job was submitted. */
+     connection that happened to be open when the job was submitted.  The
+     job's rows must also be inside the rows this stream's session has seen. */
+  if (!uruk_scope_subset(stream_scope, scope)) return -1;
   if (!uruk_scope_authorized(uid, scope)) return -1;
   UrukJobInfo ji;
   int known = uruk_job_info(job, &ji);
@@ -2457,8 +2547,9 @@ static int uruk_stream_next(long long uid, long long* cursor, UrukBuf* b) {
   }
   if (known) {
     uruk_buf_printf(&f, ",\"status\":\"%s\"", UJ_NAME[ji.state]);
-    const char* name = uruk_bound_get(job);
-    if (name && name[0]) {
+    char name[256];
+    name[0] = 0;
+    if (uruk_bound_get(job, name, sizeof name) && name[0]) {
       char* q = uruk_json_quote(name);
       uruk_buf_printf(&f, ",\"binding\":%s", q);
       free(q);

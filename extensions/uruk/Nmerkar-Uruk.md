@@ -164,7 +164,7 @@ The same names are available to scripts for custom interactions.
 | `updateText(draft)` | A promise that resolves once the server has committed the change and the browser has applied the patch. |
 | `$updateText.pending` | True during submission. A failed save sets `$updateText.error` and preserves the draft. |
 
-A script reads the latest binding when it runs. A local declaration can shadow a binding, and `const previous = text` takes a snapshot. Component bindings stay out of the global scope. Uruk emits a browser module only when the page needs one.
+A script reads the latest binding when it runs. A local declaration can shadow a binding, and `const previous = text` takes a snapshot. Component bindings stay out of the global scope. `nk uruk build` emits the reachable helper module as `<output>.client.js`; `nk uruk dev` sets `URUK_CLIENT_MODULE` to it automatically. A production deployment can set `URUK_CLIENT_MODULE` to the same file and include `<script src="/_uruk/client-module.js"></script>` when the page needs the helpers. The module contains only reachable client code; server-only literals are not embedded.
 
 The server evaluates the initial markup. A pending element uses its `pending` text until its dependencies are ready. A failed dependency selects its `error` text. Client scripts run only in the browser. A status patch changes the output in place so it cannot reset a draft or move the cursor.
 
@@ -206,7 +206,7 @@ The compiler derives the following contract from the model, path, action, regist
 | `spelling`, `grammar` | Bounded integer results | Check each returned value before recording completion or releasing `total`. |
 | `issues` | Integer result of `total` | Check the result, the initial snapshot and each patch. `format_int` renders text without changing the binding. |
 
-**While building**, run Nmerkar’s strictness pass on server labels, worker steps and pure client helpers. Compile checked template expressions, event arguments and both spellings of a binding against the same contracts. The native renderer and browser evaluate the same typed expressions. Use the Nmerkar JavaScript backend to emit a callable module containing only the reachable client helpers. This requires a module emitter in addition to the current whole-program target. A text slot requires a string, a conditional requires a Boolean, and comparisons preserve type identity. For example, `updateText($checked)` fails at the attribute because the action expects a string. `updateText($value)` on a text input passes.
+**While building**, run Nmerkar’s strictness pass on server labels, worker steps and pure client helpers. Compile checked template expressions, event arguments and both spellings of a binding against the same contracts. The compiler checks names, syntax, arity, form controls, action argument types and label-call argument types against the inferred contracts; the native renderer and browser evaluate the same typed expressions. Use the Nmerkar JavaScript backend to emit a callable module containing only the reachable client helpers. A text slot requires a string, a conditional requires a Boolean, and comparisons preserve type identity. For example, `updateText($checked)` fails at the attribute because the action expects a string. `updateText($value)` on a text input passes.
 
 **At runtime**, generated decoders check the structure, tags, ranges and nullability of every message before use. Ordinary text controls supply strings. Checkboxes supply Booleans. Numeric controls use a schema-directed decoder that consumes the entire value and checks its range. Malformed text, overflow and a numeric string in a typed integer payload all fail. Client checks give immediate feedback. The host repeats validation before any read, write or submission. An invalid patch leaves the last good state intact. Responses, action requests, jobs and patches carry a contract version. Reject an incompatible version before invoking a label and request a fresh page snapshot when the client is stale.
 
@@ -254,7 +254,7 @@ weave
 save batch!
 ```
 
-`pages!` in `reports` receives one item. Each item carries a stable page ID and the worker returns that ID with its report. Results arrive in completion order, so the view can update the correct row even when the last item finishes first.
+`pages!` in `reports` receives one item. Each item carries a stable page ID and the worker returns that ID with its report. Results arrive in completion order, so the view can update the correct row even when the last item finishes first. The `4` is the maximum number of item steps that may run at once; `URUK_FANOUT_MAX_ITEMS` (default 1024) bounds the number of items one submission may expand.
 
 ### Worker calls, schedules and writes
 
@@ -281,7 +281,7 @@ updateText: id! draft!
 
 ## Operation reference
 
-The Uruk build recognizes the following mnemonics in `.n` source. They are proposed native operations. Nmerkar supplies the surrounding syntax, including function values, parameter binds, pass-through stores, literals, `apply`, `consume`, `weave`, `save`, `run` and `ret`.
+The Uruk build recognizes the following mnemonics in `.n` source. Nmerkar supplies the surrounding syntax, including function values, parameter binds, pass-through stores, literals, `apply`, `consume`, `weave`, `save`, `run` and `ret`.
 
 | Operation | Operands in source order | Result or effect |
 |---|---|---|
@@ -292,6 +292,7 @@ The Uruk build recognizes the following mnemonics in `.n` source. They are propo
 | `api` | Route pattern, handler | Register a GET handler whose shown values form a JSON object. |
 | `serve` | None | Start the native host and return its exit status at shutdown. |
 | `read` | Input, operation name | Read an authorized model field or invoke a registered read-only worker operation. |
+| `worker` | Name, callable | Register a read-only worker operation before `ret serve`. |
 | `write` | Record ID, field path, value | Validate the change and stage it in the current transaction. |
 | `show` | Named value | Publish the binding in this component. For a ticket, publish its projected result and status. |
 | `action` | Named label | Expose the label to declarative event bindings and optional scripts as an authenticated POST action. |
@@ -300,6 +301,10 @@ The Uruk build recognizes the following mnemonics in `.n` source. They are propo
 | `job` | Arguments, target | Submit a durable run and yield its ticket. In an action the ticket is provisional until commit. |
 | `input` | None | Read the frozen argument supplied to a submitted weave. |
 | `every` | Zero-argument target, interval | Register recurring work under a service identity. |
+| `status` | Ticket | The job’s queued/running/done/failed/cancelled state. |
+| `result` | Ticket | Wait for and validate the job’s result. |
+| `events` | Ticket | The job’s durable event history. |
+| `cancel` | Ticket | Request cancellation of the job. |
 
 Routes require authentication by default. `"/" home public page` permits a guest to load the home page. `me "id" get` retrieves the current user ID inside an authenticated handler. Route parameters bind in path order. The editor’s `id` is an integer inferred from the key of `Note`. An action receives the verified route parameters first and browser arguments afterward. The writable field determines the type of `draft`. An ambiguous contract requires an explicit schema at registration. Conflicting routes and incompatible arguments fail the build.
 
@@ -353,11 +358,11 @@ The example policy restricts note reads and writes to the authenticated owner. T
 
 **During execution**, a worker claims one ready step with an expiring lease. Only the current lease holder can commit. Completion stores the output, releases dependents and records the event atomically. If the grammar worker dies after spelling finishes, its replacement retries grammar and reuses the spelling count. Workers release their slots while waiting for prerequisites.
 
-**On failure**, a bounded retry policy covers transient reads. External writes use stable downstream idempotency keys. An irreversible operation with an unknown outcome and no deduplication support stops for reconciliation. Operators can inspect attempts by ticket, recover a lost handle within its retention window or cancel unfinished work. Closing the page ends its subscription while the job continues.
+**On failure**, a bounded retry policy covers transient reads. External writes use stable downstream idempotency keys. An irreversible operation with an unknown outcome and no deduplication support stops for reconciliation. Operators can inspect attempts by ticket, recover a lost handle within its retention window or cancel unfinished work. A deployment may set `URUK_OPERATOR_TOKEN`; requests carrying `X-Uruk-Operator: <token>` can inspect and cancel any job, while ordinary browser requests remain owner-scoped. Closing the page ends its subscription while the job continues. The ledger does not prune history by default; set `URUK_JOB_RETENTION_MS` to a positive millisecond window to delete terminal jobs, their steps and events after that age. Retention is a deployment policy, not an implicit deletion window.
 
 ## Implementation and acceptance
 
-A typical project keeps startup in `main.n`. Larger applications can move worker labels to `calls.n` and model registrations to labels in `models.n`. Nmerkar’s existing `pub` and translation-unit rules govern those calls. The proposed `nk uruk dev` runs the local host, `nk uruk build` produces the native application and `nk uruk explain /notes/17` lists the model reads, queued steps, worker captures and browser bindings for that route.
+A typical project keeps startup in `main.n`. Larger applications can move worker labels to `calls.n` and model registrations to labels in `models.n`; pass all translation units to `nk uruk dev`, `nk uruk build`, and `nk uruk test`. Nmerkar’s existing `pub` and translation-unit rules govern those calls. `nk uruk explain FILE... [--route ROUTE]` prints the compiler’s build plan; with `--route` (or the legacy `FILE ROUTE` form) it limits the output to the matching route’s component, actions, reads, writes, shown values and browser bindings.
 
 Extend the existing Nmerkar mnemonic and opcode tables, parser checks, native code generator and specification together. Keep the Uruk operations scoped to Uruk builds so existing applications can retain their identifiers. Record stack effects and test the opcode table against the language specification. The browser receives compiled templates, generated bindings, any optional client scripts and projected data. Server operations stay in the native runtime. The proposed `nk uruk test` runs the following checks against a disposable database and ledger.
 

@@ -895,14 +895,41 @@ fn gen_js_inner(
     let mut o = String::new();
     o.push_str("// Nmerkar JavaScript target output.\n");
     o.push_str(&crate::ext::js_runtime(JS_PRELUDE, exts));
-    // string table
+    // A client module must not carry literals from unreachable server code.
+    // Keep the table's indices stable (PushS refers to the original index),
+    // but replace unreachable strings with empty placeholders.
+    let client_pcs: HashSet<usize> = if let Some(filter) = client {
+        let mut labels: Vec<usize> = p.labels.values().copied().collect();
+        labels.sort_unstable();
+        labels.dedup();
+        let mut pcs = HashSet::new();
+        for &pc in filter {
+            let end = labels.iter().find(|&&next| next > pc).copied().unwrap_or(p.ins.len());
+            pcs.extend(pc..end);
+        }
+        pcs
+    } else {
+        (0..p.ins.len()).collect()
+    };
+    let used_strings: HashSet<usize> = if client.is_some() {
+        p.ins
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| client_pcs.contains(i) && matches!(&r.op, Ins::PushS(_)))
+            .map(|(_, r)| match &r.op { Ins::PushS(idx) => *idx, _ => unreachable!() })
+            .collect()
+    } else {
+        (0..p.strings.len()).collect()
+    };
     o.push_str("var __STRS=[");
     for (si, s) in p.strings.iter().enumerate() {
         if si > 0 {
             o.push(',');
         }
         o.push('"');
-        o.push_str(&crate::gen::c_escape(s));
+        if client.is_none() || used_strings.contains(&si) {
+            o.push_str(&crate::gen::c_escape(s));
+        }
         o.push('"');
     }
     o.push_str("];\n");
@@ -1037,16 +1064,21 @@ fn gen_js_inner(
                 cur = Some(&labs[li].1);
                 li += 1;
             }
-            let line = p.ins.get(i).map_or(0, |r| r.line);
-            let file = p.ins.get(i).map_or(0, |r| r.file);
-            let lab = match cur {
-                Some(n) => format!("\"{}\"", n),
-                None => "null".to_string(),
+            let visible = client_pcs.contains(&i);
+            let line = if visible { p.ins.get(i).map_or(0, |r| r.line) } else { 0 };
+            let file = if visible { p.ins.get(i).map_or(0, |r| r.file) } else { 0 };
+            let lab = if !visible {
+                "null".to_string()
+            } else {
+                match cur {
+                    Some(n) => format!("\"{}\"", n),
+                    None => "null".to_string(),
+                }
             };
             entries.push_str(&format!("[{},{},{}],", lab, file, line));
         }
         o.push_str(&format!("var __SITES=[{}];\n", entries));
-        if p.file_names.len() > 1 {
+        if client.is_none() && p.file_names.len() > 1 {
             o.push_str(&format!(
                 "var __SF=[{}];\n",
                 p.file_names.iter().map(|f| format!("\"{}\"", f)).collect::<Vec<_>>().join(",")

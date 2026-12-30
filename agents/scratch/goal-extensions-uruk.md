@@ -1,12 +1,12 @@
 # Extensions system + Uruk framework
 
-## Active session objective — 2026-12-29 (review remediation)
+## Active session objective — 2026-12-29 (final review remediation)
 
-- **Objective:** resolve the independent Uruk review findings U-1 through U-7 and make every GitHub Actions workflow pass, including the Uruk gates where applicable.
+- **Objective:** resolve the final Uruk review findings R1–R13 while preserving the earlier U-1–U-7 remediation and unrelated work, then publish and verify CI.
 - **Acceptance authority:** `extensions/uruk/Nmerkar-Uruk.md`, `SPEC.md`, and the repository gates in `AGENTS.md`; no acceptance may be weakened.
-- **Current candidate:** work directly on `main` at `ec0a565`; publication to `origin/main` was already authorized for this project, but the pre-commit security gate still applies.
-- **Status:** implemented the pure/supervised build artifact, per-job authorization scope and ticket ownership checks, revocation and held-grammar acceptance coverage, the SPEC store/owner updates, the browser cleanup, Rust 1.70 compatibility, the macOS `usleep` portability fix, and the GNU `tr` adaptation. Local Uruk acceptance, compiler unit tests, snapshots, runtime/conformance/package gates, Unix QC, transpiler gates, GNU gates, and JS parity pass. The candidate is staged; an unrelated unstaged `README.md` modification was left untouched.
-- **Next concrete action:** commit and push, then confirm the GitHub Actions runs for the pushed commit.
+- **Current candidate:** work directly on `main` at `9b0a519` with uncommitted remediation; publication to `origin/main` was authorized, but the pre-commit security gate still applies.
+- **Status:** the R1–R13 implementation and regression fixtures are present. Full Uruk acceptance (including browser and review gates), compiler/unit/snapshot/runtime/conformance/package/transpiler/GNU gates, and JS parity have passed on the current candidate. Builder home and scratch prefixes were redacted from the generated WASM under the recorded one-time disposition; privileged separate-UID switching remains unverified because root is unavailable. An unrelated unstaged `README.md` modification must remain untouched.
+- **Next concrete action:** commit only the Uruk remediation, its build/security documentation, generated web bundle and scratch notes, push, and confirm Build and Unix QC for the pushed commit.
 
 ## Prior session objective — 2026-12-28 (resumed)
 

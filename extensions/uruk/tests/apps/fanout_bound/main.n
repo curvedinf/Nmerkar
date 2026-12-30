@@ -1,0 +1,21 @@
+use "uruk"
+0 s0!
+slowdue: ret now s0 1000000000 add lt
+slowstep: ret
+slow: n!
+  now s0!
+  slowdue slowstep while
+  ret n loose 2 mul strict
+"double" slow worker
+weave
+  pages:
+    ret input
+  2 reports: pages!
+    ret pages "double" read
+save batch!
+"/api/batch" batchjob api
+ret serve
+batchjob:
+  [1 2 3 4] batch "default" on job t!
+  t result r! show
+  ret

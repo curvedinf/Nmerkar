@@ -69,6 +69,10 @@ run_gate urukplan sh "$REPO/comp/tests/urukplan.sh" "$NK"
 # The CLI gate calls `nk uruk test` itself; force its nested invocation to
 # smoke-only so the acceptance runner cannot recurse into itself.
 run_gate urukcli env NK_URUK_TEST_SMOKE=1 sh "$REPO/comp/tests/urukcli.sh" "$NK"
+# Final-review regressions: action contracts, pending/error rendering,
+# long-value idempotency, trusted tickets, fanout bounds, multi-TU builds,
+# route-scoped explain, and client literal filtering.
+run_gate review sh "$HERE/tests/review.sh" "$NK"
 
-printf '  ok    acceptance table complete (20 proposal rows plus dynamic-contract adverse coverage)\n'
+printf '  ok    acceptance table complete (20 proposal rows plus dynamic-contract and final-review adverse coverage)\n'
 printf 'acceptance: all pass\n'

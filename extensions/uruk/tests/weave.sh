@@ -174,7 +174,7 @@ lacks "the resolved page carries no pending marker" 'data-uruk-p="1"' "$P3"
 
 # ---- 3. fanout: one call per element, the results collected as a list ----
 B=$(get -b "$A" "$BASE/api/batch")
-has "the fanout task runs per element and collects the list" '"r":[2,4,6,8]' "$B"
+has "the fanout task runs per element and collects the list in completion order" '"r":[4,6,8,2]' "$B"
 has "the fanout step names its task" '"task":"reports"' "$B"
 
 # ---- 4. several terminals: the dict, and publishing needs a projection ----

@@ -1,0 +1,18 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } model
+0 count!
+"/notes/:id" editor page
+"/api/count" countapi api
+ret serve
+editor: id!
+  id "Note.text" read text! show
+  bump action
+  "<form onSubmit={bump}><textarea name='draft'>{text}</textarea></form>"
+  ret html
+bump: id! draft!
+  count++ consume
+  id "Note.text" draft write
+  ret
+countapi:
+  count c! show
+  ret

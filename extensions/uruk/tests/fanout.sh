@@ -68,7 +68,7 @@ while [ $i -lt 150 ]; do
 done
 check done "the killed fanout finishes after restart" "$STATE"
 RESULT=$(sqlite3 "$DB" "select result from jobs where id=$BID;")
-check '[2,4,6,8]' "the recovered coordinator preserves every item result" "$RESULT"
+check '[4,6,8,2]' "the recovered coordinator publishes results in completion order" "$RESULT"
 CHILDREN=$(sqlite3 "$DB" "select count(*) from steps where fanout_parent<>0;")
 check 4 "the fanout has four independent item rows" "$CHILDREN"
 LEFT=$(sqlite3 "$DB" "select count(*) from steps where fanout_parent<>0 and state<>'done';")

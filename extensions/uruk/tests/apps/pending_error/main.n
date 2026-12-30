@@ -1,0 +1,11 @@
+use "uruk"
+"/p" p page
+ret serve
+badw: n!
+  1 0 div consume
+  ret 0
+"badw" badw worker
+p:
+  [1] badw "default" on job issues! show
+  "<output pending='Checking' error='Check failed'>Issues · {issues}</output>"
+  ret html

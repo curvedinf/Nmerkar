@@ -5,9 +5,12 @@ slowdue: ret now s0 1000000000 add lt
 slowstep: ret
 
 wslow: n!
+  n loose 1 eq loose wslow_body if
+  ret n loose 2 mul strict
+wslow_body:
   now s0!
   slowdue slowstep while
-  ret n loose 2 mul strict
+  ret
 "double" wslow worker
 
 weave

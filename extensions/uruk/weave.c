@@ -692,6 +692,7 @@ static void uruk_run_weave_claimed(UrukClaimed* c) {
   }
   uruk_work.frozen = input;
   uruk_work.live = 1;
+  uruk_worker_req_begin(c, cx);
   if (!uruk_weave_parse(cx, c->args ? c->args : "null", &args)) {
     error = uruk_fmt("the step input is not valid JSON: %s", uf_die_last());
     goto finish;
@@ -767,15 +768,11 @@ finish:
     cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
     uruk_job_info_free(&ji);
   }
-  if (ok && !cancelled) uruk_step_finish(c->step, c->token, result_json, 0);
-  else if (cancelled) uruk_step_finish(c->step, c->token, 0, 1);
-  else {
-    if (!error || !*error) {
-      free(error);
-      error = uruk_strdup("the worker died without a message");
-    }
-    uruk_step_retry(c->step, c->token, error);
+  if (!ok && (!error || !*error)) {
+    free(error);
+    error = uruk_strdup("the worker died without a message");
   }
+  uruk_worker_req_end(c, cx, ok, error, cancelled, result_json);
   uruk_work.live = 0;
   uf_tr_unwind(root_base);
   free(result_json);

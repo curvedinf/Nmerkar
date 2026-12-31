@@ -51,6 +51,7 @@ typedef struct UrukSupSeen {
   char model[128];
   char route[256];
   long long id, revision, at_start;
+  int current;
 } UrukSupSeen;
 typedef struct UrukSupBound {
   long long job;
@@ -334,6 +335,7 @@ static void uruk_sup_save_req(UrukReq* r) {
     uruk_sup_text(d->model, sizeof(d->model), v->m->name);
     uruk_sup_text(d->route, sizeof(d->route), v->route);
     d->id = v->id; d->revision = v->revision; d->at_start = v->at_start;
+    d->current = v->current;
   }
   s->nsubs = 0;
   for (int i = 0; i < r->nsubs; i++) {
@@ -1391,8 +1393,8 @@ static int uruk_sup_write_allowed(UrukAction* act, const char* model, const char
   snprintf(full, sizeof(full), "%s.%s", model, field);
   for (long i = 0; i < uf_uruk_contracts_n; i++) {
     if (strcmp(uf_uruk_contracts[i].name, act->name)) continue;
-    for (long j = 0; j < uf_uruk_contracts[i].n; j++) {
-      const char* wanted = uf_uruk_contracts[i].fields[j];
+    for (long j = 0; j < uf_uruk_contracts[i].nwrites; j++) {
+      const char* wanted = uf_uruk_contracts[i].writes[j];
       if (wanted && !strcmp(wanted, full)) return 1;
     }
   }
@@ -1417,6 +1419,39 @@ static int uruk_sup_job_allowed(UrukAction* act, const char* label) {
   return 0;
 }
 
+/* The child can know a row that is absent from the parent's session: a
+ * first write creates it, or an action reads it for the first time. Rebuild
+ * those entries before validating staged writes. Keep the session's original
+ * revision for rows it already knows; the child's revision describes what
+ * this invocation observed and must not move the optimistic-concurrency
+ * baseline backwards or forwards behind the parent's back. */
+static int uruk_sup_merge_seen(UrukSupervisorShared* s, UrukReq* r) {
+  for (int i = 0; i < s->nseen; i++) {
+    UrukSupSeen* src = &s->seen[i];
+    UrukModel* m = uruk_model_find(src->model);
+    if (!m) return 403;
+    int found = -1;
+    for (int k = 0; k < r->nseen; k++) {
+      if (r->seen[k].m == m && r->seen[k].id == src->id) { found = k; break; }
+    }
+    if (found >= 0) {
+      r->seen[found].revision = src->revision;
+      r->seen[found].current |= src->current;
+      if (src->route[0]) snprintf(r->seen[found].route, sizeof(r->seen[found].route), "%s", src->route);
+      continue;
+    }
+    if (r->nseen >= URUK_REQ_SEEN) return 500;
+    UrukSeen* dst = &r->seen[r->nseen++];
+    dst->m = m;
+    dst->id = src->id;
+    dst->revision = src->revision;
+    dst->at_start = src->at_start;
+    dst->current = src->current;
+    snprintf(dst->route, sizeof(dst->route), "%s", src->route);
+  }
+  return 0;
+}
+
 static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed) {
   int action = uruk_starts(q->path, "/_uruk/action/");
   UrukAction* act = 0;
@@ -1432,6 +1467,8 @@ static int uruk_sup_commit(UrukHttpReq* q, UrukSupervisorShared* s, int* changed
   if (!r.seen) return 500;
   r.cx = main_cx; r.uid = s->uid; r.in_action = action;
   uruk_sup_session_rows(q, r.seen, &r.nseen);
+  int seen_status = uruk_sup_merge_seen(s, &r);
+  if (seen_status) { uruk_sup_free_req(&r); return seen_status; }
   for (int i = 0; i < s->nwrites; i++) {
     UrukSupWrite* d = &s->writes[i];
     UrukModel* m = uruk_model_find(d->model);

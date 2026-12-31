@@ -1,5 +1,7 @@
 # Scratch index
 
+- [Oish server modular app](goal-oish-server.md): the root-level modular Uruk
+  application, its 14 models, supervised runtime fixes, and remaining verification.
 - [Extensions system + Uruk](goal-extensions-uruk.md): the extension
   mechanism (ops declared in manifests with C/JS fragments) and Uruk, the
   HTTP/durable-work/live-HTML framework built as its first extension —

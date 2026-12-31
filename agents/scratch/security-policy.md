@@ -20,3 +20,6 @@ every file remains inspectable, and existing occurrence is not consent.
 - **2026-12-29 web bundle:** the user approved redacting builder home and
   scratch prefixes in the generated WASM data and rebuilding `web/nk.js`.
   This is a one-time disposition for that artifact, not a standing permission.
+- **2026-12-31 publication:** the user approved retaining the configured Git
+  author/committer attribution for the new Nmerkar and oish-server commits.
+  This is a one-time disposition for those commits, not a standing permission.

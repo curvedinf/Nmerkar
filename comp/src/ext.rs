@@ -25,7 +25,8 @@ pub struct ExtOp {
     pub ext: String,
     /// The source word (bare spelling).
     pub name: String,
-    /// `op_<ext>_<name>`: the function the C and JS fragments define.
+    /// `op_<ext>_<name>`, or the manifest's explicit `helper=` identifier:
+    /// the function the C and JS fragments define.
     pub helper: String,
     /// Leaked to `'static` so the registry overlay can hand out the same
     /// row type the core table does. The compiler is a batch process; the
@@ -346,6 +347,7 @@ fn strip_comment(line: &str) -> &str {
 
 struct OpSpec {
     name: String,
+    helper: Option<String>,
     source_name: bool,
     effect: Option<(i64, i64)>,
     cap: Option<String>,
@@ -376,6 +378,7 @@ fn parse_op(rest: &str, line: u32) -> Result<OpSpec, Diagnostic> {
     let pushes = parse_n(&pushes, "pushes")?;
     let mut spec = OpSpec {
         name,
+        helper: None,
         source_name: false,
         effect: match (pops, pushes) {
             (Some(a), Some(b)) => Some((a, b)),
@@ -407,6 +410,12 @@ fn parse_op(rest: &str, line: u32) -> Result<OpSpec, Diagnostic> {
             _ => {
                 let (k, v) = tok.split_once('=').unwrap_or_else(|| (tok, ""));
                 match k {
+                    "helper" => {
+                        if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            return Err(err(Some(line), format!("op {}: helper must be a C identifier", spec.name)));
+                        }
+                        spec.helper = Some(v.to_string());
+                    }
                     "cap" => {
                         if v != "fs.mmap" && !CAP_NAMES.contains(&v) {
                             return Err(err(Some(line), format!("op {}: unknown capability `{}` — one of {} or fs.mmap", spec.name, v, CAP_NAMES.join(", "))));
@@ -535,7 +544,7 @@ fn parse_manifest(name: &str, path: &Path, text: &str) -> Result<Extension, Diag
         if ops.iter().any(|o: &ExtOp| o.name == spec.name) {
             return Err(err(line, format!("extension \"{}\": op `{}` is declared twice", name, spec.name)));
         }
-        let helper = format!("op_{}_{}", name, spec.name);
+        let helper = spec.helper.clone().unwrap_or_else(|| format!("op_{}_{}", name, spec.name));
         let has_c = c.contains(&format!("{}(", helper));
         if !has_c {
             return Err(err(line, format!("extension \"{}\": op `{}` has no C implementation — define `static void {}(Ctx*cx)` in a c{{ }} block", name, spec.name, helper)));
@@ -742,6 +751,17 @@ mod tests {
     }
 
     #[test]
+    fn explicit_helper_preserves_runtime_and_compiler_identity() {
+        let g = temp_root("helper");
+        let text = "op fresh 1 1 helper=op_fx_existing usage \"v → v\"\nc{\nstatic void op_fx_existing(Ctx*cx){}\n}\n";
+        let path = write_manifest(&g.0, "fx", text);
+        let e = parse_manifest("fx", &path, text).unwrap();
+        assert_eq!(e.ops[0].name, "fresh");
+        assert_eq!(e.ops[0].def.helper, "op_fx_existing");
+        assert!(e.c.contains("op_fx_existing("));
+    }
+
+    #[test]
     fn load_finds_the_manifest_on_the_search_path_once() {
         let g = temp_root("find");
         write_manifest(&g.0, "fx", GOOD);
@@ -791,6 +811,7 @@ mod tests {
             ("core", "op add 1 1\nc{\nstatic void op_core_add(Ctx*cx){}\n}\n", "redeclares a core op"),
             ("capx", "op x 1 1 cap=net\nc{\nstatic void op_capx_x(Ctx*cx){}\n}\n", "unknown capability"),
             ("flag", "op x 1 1 magic\nc{\nstatic void op_flag_x(Ctx*cx){}\n}\n", "unknown flag"),
+            ("helper", "op x 1 1 helper=bad-name\nc{\nstatic void op_helper_x(Ctx*cx){}\n}\n", "helper must be a C identifier"),
             ("open", "op x 1 1\nc{\nstatic void op_open_x(Ctx*cx){}\n", "unterminated"),
             ("dup", "op x 1 1\nop x 1 2\nc{\nstatic void op_dup_x(Ctx*cx){}\n}\n", "declared twice"),
             ("dir", "op x 1 1\nblob 3\nc{\nstatic void op_dir_x(Ctx*cx){}\n}\n", "unknown directive"),

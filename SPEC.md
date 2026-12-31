@@ -441,6 +441,9 @@ body:
   compile error (the bodies are distinct frames — the writes would not alias);
   reading a never-assigned name, or using another body's local, is an error.
   The fix in both cases: declare the name shared at the top level, or rename.
+  Uruk `show` bindings are the exception: they are component-local public
+  names, so different handlers may reuse one while retaining independent
+  frames. Cross-body reads are still checked.
 
 ## Type glyphs
 
@@ -1192,14 +1195,18 @@ the extension's C fragment.
   instruction stored or loaded as a string operand, pushed right before the
   op — the store passes its value through, so `text! show` and the load
   `body show` both hand the op the value and its name; anything else before
-  the op is a compile error, since an anonymous expression has no name).
+  the op is a compile error, since an anonymous expression has no name);
+  `helper=<C identifier>` (use an explicit runtime helper instead of the
+  default `op_<ext>_<name>`, allowing a compatibility alias to share an
+  implementation and its compiler contract identity).
   `usage` takes the rest of the line in double quotes; `nk ext <name>`
   prints it.
 - The C fragment is compiled into the program right after the runtime, in
   the same translation unit: it defines `static void op_<ext>_<name>(Ctx*cx)`
-  for each op and may use every runtime internal — cells, the stack, the
-  collector, threads. The JS fragment is inlined inside the emitted
-  runtime's closure and defines `function op_<ext>_<name>(rt)` (it may be
+  for each op, or the explicit `helper=` identifier, and may use every runtime
+  internal — cells, the stack, the collector, threads. The JS fragment is
+  inlined inside the emitted runtime's closure and defines the corresponding
+  `function <helper>(rt)` (it may be
   `async`), with the same reach into that runtime. An op with a JS
   implementation runs on both targets; one without is a codegen error on the
   JavaScript target (`op_<ext>_<name>: not supported by the JavaScript
@@ -2091,29 +2098,39 @@ called out below rather than being hidden by the acceptance runner.
 
 | Spelling | Effect | In source order |
 |---|---|---|
-| `model` | `2 0` | name schema → : register a persistent model |
-| `page` | `2 0` | route handler → : register a GET handler that returns HTML |
-| `api` | `2 0` | route handler → : register a GET handler whose shown values are its JSON |
-| `public` | `1 1` | handler → handler: the next `page`/`api` registration allows anonymous reads |
-| `me` | `0 1` | → `{id name}`: the signed-in principal, or null in an anonymous request |
-| `action` | `1 0` | handler → : expose the label to the browser as a POST action |
-| `show` | `1 0` | named value → : publish the binding in this handler; a ticket publishes its current result state |
-| `read` | `2 1` | record-id `"Model.field"` → value: an authorized model field or registered worker operation |
-| `worker` | `2 0` | name callable → : register a read-only worker operation before `ret serve` |
-| `write` | `3 0` | record-id `"Model.field"` value → : stage the change in the action's transaction |
-| `html` | `1 1` | markup → page: render the template with the shown values |
-| `serve` | `0 1` | → status: run the host and return its exit status at shutdown |
-| `on` | `2 1` | callable pool → target: bind a label to a named worker pool |
-| `job` | `2 1` | args target → ticket: submit a durable single-label run |
-| `input` | `0 1` | → value: the frozen argument of the currently running worker step |
-| `every` | `2 0` | target interval → : register recurring work |
-| `status` | `1 1` | ticket → str: the job's queued/running/done/failed/cancelled state |
-| `result` | `1 1` | ticket → value: wait for the job result (bounded by `URUK_JOB_WAIT_MS`) |
-| `events` | `1 1` | ticket → list: the job's durable event history |
-| `cancel` | `1 1` | ticket → str: request cancellation |
+| `urmodel` | `2 0` | name schema → : register a persistent model |
+| `urpage` | `2 0` | route handler → : register a GET handler that returns HTML |
+| `urapi` | `2 0` | route handler → : register a GET handler whose shown values are its JSON |
+| `urpublic` | `1 1` | handler → handler: the next `urpage`/`urapi` registration allows anonymous reads |
+| `urme` | `0 1` | → `{id name}`: the signed-in principal, or null in an anonymous request |
+| `uraction` | `1 0` | handler → : expose the label to the browser as a POST action |
+| `urshow` | `1 0` | named value → : publish the binding in this handler; a ticket publishes its current result state |
+| `urfield` | `2 1` | record-id `"Model.field"` → value: an authorized model field |
+| `urfields` | `1 1` | list of read descriptors → list of values in descriptor order |
+| `urinvoke` | `2 1` | input worker-name → value: invoke a registered read-only worker operation |
+| `urworker` | `2 0` | name callable → : register a read-only worker operation before `ret urserve` |
+| `urwrite` | `3 0` | record-id `"Model.field"` value → : stage one change in the action's transaction |
+| `urwrites` | `1 0` | list of write descriptors → : stage and coalesce changes across rows and models |
+| `urlink` | `3 0` | source-id `"Model.ref"` target-id → : stage a validated many-to-one reference |
+| `urhtml` | `1 1` | markup → page: render the template with the shown values |
+| `urserve` | `0 1` | → status: run the host and return its exit status at shutdown |
+| `uron` | `2 1` | callable pool → target: bind a label to a named worker pool |
+| `urjob` | `2 1` | args target → ticket: submit a durable single-label run |
+| `urbackground` | `2 1` | args target → ticket: submit durable work without waiting for its result |
+| `urdefer` | `2 0` | delay-ms reason → : defer the current trusted worker step without consuming its retry budget |
+| `urinput` | `0 1` | → value: the frozen argument of the currently running worker step |
+| `urevery` | `2 0` | target interval → : register recurring work |
+| `urstatus` | `1 1` | ticket → str: the job's queued/running/done/failed/cancelled state |
+| `urresult` | `1 1` | ticket → value: wait for the job result (bounded by `URUK_JOB_WAIT_MS`) |
+| `urevents` | `1 1` | ticket → list: the job's durable event history |
+| `urcancel` | `1 1` | ticket → str: request cancellation |
 
-Each is also `uruk.<name>`. All are native only. `model`, `page` and `api`
-belong to startup, before `ret serve`; in a handler they die.
+The original names remain as deprecated compatibility aliases during the
+migration: `model`, `page`, `public`, `me`, `api`, `serve`, `action`, `show`,
+`read`, `worker`, `write`, `html`, `on`, `job`, `input`, `every`, `status`,
+`result`, `events`, and `cancel`. New code should use the `ur...` names. All
+are native only. `urmodel`, `urpage` and `urapi` belong to startup, before
+`ret urserve`; in a handler they die.
 
 ### Durable jobs and the build plan
 
@@ -2163,14 +2180,42 @@ with several changed fields is written to the ledger after all fields have
 landed. Page data and action requests carry contract version 1. The compiler
 emits action parameter names, types, and model-write fields, plus label
 parameter/result schemas and optional integer bounds; known action types are
-validated for legacy and versioned requests alike. A dynamic label without a
-complete argument and result schema is refused before invocation; schema-less
-values are never passed through unchecked.
+validated for legacy and versioned requests alike. Parameter fields and the
+supervised write allowlist are separate contracts: an action may write any
+number of fields independently of its arity, including writes in static helper
+calls. Write operands are recognized through casted values, including Boolean
+literals. A dynamic label without a complete argument and result schema is
+refused before invocation; schema-less values are never passed through
+unchecked.
+
+### Background execution and deferred continuation
+
+`urbackground` is the non-waiting form of durable submission. It uses the same
+ledger, idempotency, pool, authorization, and saved-Weave machinery as `urjob`;
+the caller receives a ticket and does not wait for the graph to finish. It does
+not require a fork or a second queue implementation.
+
+A pool named in the comma-separated `URUK_TRUSTED_POOLS` environment variable
+may execute a synthetic request-scoped unit of work in the parent host. That
+context carries the job's recorded user ID and allows the existing model read,
+write, and commit paths to be used with the usual owner and revision checks.
+Every other pool, including workers in a non-supervised host, remains
+read-only unless its name is explicitly trusted. Trusted pools are a deployment
+security boundary, not a capability granted by application source.
+
+`urdefer` is available only inside such a trusted worker step. It unwinds the
+current label through the contained worker-call boundary, clears the lease, and
+marks the step ready after the requested delay. Deferred steps preserve their
+graph dependencies and do not consume the failure-retry budget. A deferral is
+refused if it would discard staged model writes or job submissions. The jobs
+and steps tables have `available_at` columns, with idempotent migrations for
+existing ledgers; claims select only steps whose delay has elapsed.
 
 For Uruk programs, registered route, action, worker, and saved-Weave entry
 parameters start strict, and worker/task results start strict when delivered
-across a boundary. `input`, model/worker `read`, ticket `result`, `me`, and
-named values published by `show` also enter strict. A coercing operation in
+across a boundary. `urinput`, `urfield`, `urfields`, `urinvoke`, ticket
+`urresult`, `urme`, and named values published by `urshow` also enter strict;
+the deprecated `read`, `result`, `me`, and `show` aliases retain their behavior. A coercing operation in
 one of those contexts requires an explicit `loose` conversion (and usually a
 following `strict` for the result); dynamic fn cells remain subject to the
 host's runtime schemas. The same strictness analysis runs before native and
@@ -2178,7 +2223,8 @@ JavaScript code generation, and saved-Weave diagnostics name both task labels.
 
 The compiler's `uruk` pass records a build plan for Uruk programs and emits
 `uf_uruk_ltab`, a name/arity/code-address table used by template calls into
-application labels. Structural route/model/action checks and statically
+application labels and by parent-side action/worker recovery in multi-TU builds.
+Structural route/model/action checks and statically
 visible template-content violations — unknown actions or values, malformed
 expressions, missing/ambiguous/extra form controls, and argument-count
 mismatches — are compile-time diagnostics. Dynamic registrations and dynamic
@@ -2218,8 +2264,10 @@ ledger writers. Children receive a clean environment, closed inherited
 descriptors other than the ledger/WAL/SHM files, `PRAGMA query_only=ON`, an
 empty runtime capability ceiling, resource limits, a Linux seccomp policy,
 and parent-death signalling. Results and staged writes/jobs cross through
-bounded shared memory; the parent validates and commits them. A bounded pool
-of prestarted one-invocation children reduces startup latency. Parent-side
+bounded shared memory; the parent validates and commits them. The parent also
+merges rows first seen by the child, including rows created by a first write,
+while preserving the session's original revision for conflict checks. A bounded
+pool of prestarted one-invocation children reduces startup latency. Parent-side
 state epochs invalidate stale warm children, and dispatch-time shared-variable
 snapshots keep scheduler updates from causing stale retries. Synchronous
 `on … apply` requests use the parent’s typed channel and pool. Scheduled jobs
@@ -2283,30 +2331,48 @@ authenticated page receives the sign-in form with 401; for an endpoint,
 
 ### The store
 
-A model is a name and a schema, a dict `{ field type … }` of scalars:
-`int`, `str`, `float`, `bool`. Model and field names are identifiers of at
-most 63 characters (letters, digits and `_`, not starting with a digit), so
-the `Model.field` and `Model#id;` scope encodings stay unambiguous. A field
-named `owner` is an `int`, and with it each row belongs to the principal whose
-id it holds (**the owner rule**).
+A model is a name and a schema, a dict `{ field type … }` of scalar types
+`int`, `str`, `float`, `bool`, plus `ref:OtherModel` for a many-to-one integer
+reference. Model and field names are identifiers of at most 63 characters
+(letters, digits and `_`, not starting with a digit), so the `Model.field`
+and `Model#id;` scope encodings stay unambiguous. A field named `owner` is an
+`int`, and with it each row belongs to the principal whose id it holds
+(**the owner rule**).
 Writing `owner` is an explicit transfer by the current owner; after the
 commit the former owner no longer has access, and event publication and
 reconnection recheck the new owner. Every record has an integer key `id` — a
-positive integer — and a
-`revision`. By default the store is this process's memory; when `URUK_DB`
-names a SQLite ledger, model rows are persisted in `uruk_rows`, reloaded at
-boot, and committed atomically with their jobs.
+positive integer — and a `revision`. By default the store is this process's
+memory; when `URUK_DB` names a SQLite ledger, model rows are persisted in
+`uruk_rows`, reloaded at boot, and committed atomically with their jobs.
 
-- `read` (record-id then `"Model.field"`) answers the field's value. A
+- `urfield` (record-id then `"Model.field"`) answers the field's value. A
   record that does not exist yet reads as its type's own value — an empty
-  string is a value — and the first `write` creates it, at revision 1. A
-  name without a `.` names a worker operation registered with `worker`
-  before `ret serve`; an unknown name dies.
-- `write` (record-id, `"Model.field"`, value) checks the value against the
+  string is a value — and the first `urwrite` creates it, at revision 1.
+  `urinvoke` (input then worker-name) invokes a worker registered with
+  `urworker`; an unknown name dies. The deprecated `read` accepts either form.
+- `urfields` accepts a list of `{ "id": int, "field": "Model.field" }`
+  descriptors (or `[id, field]` pairs) and returns values in input order.
+  Every descriptor is authorized and revision-checked when resolved. These
+  ordinary dictionaries are identity references, not capabilities and not
+  native pointers; they cannot cross request boundaries.
+- `urwrite` (record-id, `"Model.field"`, value) checks the value against the
   field's type (400) and the owner rule (403), and stages the change; it is
-  a change only inside an action (else 405). The staged writes of an action
-  apply together or not at all when the action succeeds, and each written
-  row's revision steps once.
+  a change only inside an action (else 405). `urwrites` accepts a list of
+  `{ "id": int, "field": "Model.field", "value": value }` descriptors (or
+  `[id, field, value]` triples), stages all of them, and coalesces them per
+  row at commit. The staged writes of an action apply together or not at all
+  when the action succeeds, and each written row's revision steps once.
+  Reads after a staged write see the newest pending value in that action;
+  commit still validates the original expected revision.
+- For supervised builds, literal `urwrites` descriptor lists contribute their
+  field operands to the action's write allowlist. Computed descriptors are
+  runtime-validated but do not receive invented compile-time grants; use
+  explicit `urwrite` sites when a dynamic action must be supervised.
+- `urlink` (source-id, `"Model.ref"`, target-id) stages a many-to-one
+  reference after checking that the target exists and is authorized under
+  the target model's owner rule. A target created earlier in the same staged
+  transaction is recognized. Links do not implicitly traverse graphs;
+  many-to-many links are not part of this operation.
 - **Revisions.** The host tracks, per session, the revision of each row the
   principal was last shown. A request starts from that record and its reads
   bring it up to date. A write runs against the revision the request *began*

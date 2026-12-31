@@ -1,0 +1,51 @@
+use "uruk"
+"User" { "name" "str" } urmodel
+"Note" { "text" "str" "n" "int" "author" "ref:User" "copy" "str" } urmodel
+"/x" h urpage
+"/api/note" note api
+"/api/worker" workerapi api
+"/api/bad" bad api
+"double" double urworker
+ret urserve
+
+h:
+  persist uraction
+  1 "Note.text" urfield consume
+  2 "User.name" urfield consume
+  "<p>ok</p>" ret urhtml
+
+persist:
+  1 "Note.text" urfield consume
+  2 "User.name" urfield consume
+  [ { "id" 2 "field" "User.name" "value" "Alice" }
+    { "id" 1 "field" "Note.text" "value" "linked" }
+    { "id" 1 "field" "Note.n" "value" 4 } ] urwrites
+  1 "Note.author" 2 urlink
+  1 "Note.n" 5 urwrite
+  1 "Note.text" urfield overlay!
+  1 "Note.copy" overlay urwrite
+  ret
+
+note:
+  [ { "id" 1 "field" "Note.author" }
+    { "id" 1 "field" "Note.text" }
+    { "id" 1 "field" "Note.n" }
+    { "id" 1 "field" "Note.copy" }
+    { "id" 2 "field" "User.name" } ] urfields values!
+  values 0 get a! urshow
+  values 1 get t! urshow
+  values 2 get n! urshow
+  values 3 get c! urshow
+  values 4 get u! urshow
+  ret
+
+workerapi:
+  2 "double" urinvoke n! urshow
+  ret
+
+bad:
+  [1] urfields consume
+  ret
+
+double: x!
+  ret x loose 2 mul strict

@@ -52,7 +52,7 @@
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::front::Ctx;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The pass: pipeline position 6 (after `strict` — the plan describes the
 /// final program). A no-op for every program without an uruk op.
@@ -169,7 +169,105 @@ fn value_name(p: &Program, i: usize) -> Option<String> {
 
 fn field_type<'a>(models: &'a HashMap<String, Vec<(String, String)>>, op: &str) -> Option<&'a str> {
     let (model, field) = op.split_once('.')?;
-    models.get(model)?.iter().find(|(name, _)| name == field).map(|(_, ty)| ty.as_str())
+    let ty = models.get(model)?.iter().find(|(name, _)| name == field)?.1.as_str();
+    if let Some(target) = ty.strip_prefix("ref:") {
+        return is_model_ident(target).then_some("int");
+    }
+    Some(ty)
+}
+
+/// Collect field operands from a literal descriptor list immediately before
+/// a bulk write. The list may contain nested dictionary literals; a `field`
+/// key followed by a literal `Model.field` value is the descriptor's field.
+/// Computed descriptors are deliberately not guessed: they receive no
+/// compile-time write grant and remain subject to the runtime check.
+fn literal_batch_fields(
+    p: &Program,
+    models: &HashMap<String, Vec<(String, String)>>,
+    at: usize,
+) -> Vec<String> {
+    let mut end = at;
+    let start = loop {
+        if end == 0 { return Vec::new(); }
+        end -= 1;
+        match &p.ins[end].op {
+            Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => continue,
+            Ins::ListLit => break p.ins[end].lit_start,
+            _ => return Vec::new(),
+        }
+    };
+    let Some(start) = start else { return Vec::new(); };
+    let mut fields = Vec::new();
+    for k in start + 1..end {
+        let si = match &p.ins[k].op { Ins::PushS(si) => *si, _ => continue };
+        if p.strings.get(si).map(String::as_str) != Some("field") { continue; }
+        let mut j = k + 1;
+        while j < end && matches!(&p.ins[j].op, Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop) { j += 1; }
+        if j >= end { continue; }
+        let value = match &p.ins[j].op { Ins::PushS(value) => *value, _ => continue };
+        if let Some(op) = p.strings.get(value) {
+            if field_type(models, op).is_some() && !fields.contains(op) { fields.push(op.clone()); }
+        }
+    }
+    fields
+}
+
+fn validate_field_operand(
+    models: &HashMap<String, Vec<(String, String)>>,
+    dynamic_model: bool,
+    known_models: bool,
+    line: u32,
+    op: &str,
+) -> Result<(), Diagnostic> {
+    let Some((model, field)) = op.split_once('.') else { return Ok(()); };
+    match models.get(model) {
+        Some(fields) => {
+            if !fields.iter().any(|(name, _)| name == field) {
+                return Err(fail(line, format!("uruk: model {} has no field '{}'", model, field)));
+            }
+        }
+        None if known_models && !dynamic_model => {
+            return Err(fail(line, format!("uruk: unknown model '{}'", model)));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+/// Locate the model-field operand of a write on its source line. Boolean and
+/// explicitly cast values add instructions between the field and `write`, so
+/// a fixed two-instruction lookback misses them. The field is the earliest
+/// matching model-field string on that line; a string used as the value cannot
+/// be mistaken for it. Fall back to the original lookback for synthesized or
+/// multi-line expressions.
+fn write_field_at(
+    p: &Program,
+    models: &HashMap<String, Vec<(String, String)>>,
+    at: usize,
+) -> Option<usize> {
+    let line = p.ins[at].line;
+    let file = p.ins[at].file;
+    if line == 0 {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for k in (0..at).rev() {
+        let instruction = &p.ins[k];
+        if instruction.line != line || instruction.file != file {
+            break;
+        }
+        if matches!(instruction.op, Ins::Simple(h) if h == "op_uruk_write") {
+            break;
+        }
+        if matches!(instruction.op, Ins::PushS(_)) {
+            if let Some(op) = str_at(p, Some(k)) {
+                if field_type(models, &op).is_some() {
+                    candidates.push(k);
+                }
+            }
+        }
+    }
+    candidates.pop()
 }
 
 fn instantaneous_type(
@@ -402,6 +500,40 @@ fn derive_action_jobs(
     action.jobs = grants;
 }
 
+/// Derive the supervised write allowlist for an action. Parameter fields and
+/// write grants are different contracts: a zero-argument action can write a
+/// row, and one action can write more fields than it has parameters. Follow
+/// static calls as well, since the isolated invocation stages writes made by
+/// a helper in the same transaction as the action's own writes.
+fn derive_action_writes(
+    p: &Program,
+    component: &[usize],
+    actions: &mut [UrukAction],
+    writes: &[UrukFieldSite],
+) {
+    let mut calls: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, instruction) in p.ins.iter().enumerate() {
+        let Ins::Call(label) = &instruction.op else { continue };
+        let Some(&target) = p.labels.get(label) else { continue };
+        calls.entry(component[i]).or_default().push(target);
+    }
+    for action in actions {
+        let mut fields = BTreeSet::new();
+        let mut pending = vec![action.pc];
+        let mut seen = BTreeSet::new();
+        while let Some(pc) = pending.pop() {
+            if !seen.insert(pc) {
+                continue;
+            }
+            fields.extend(writes.iter().filter(|site| site.comp == pc).map(|site| site.op.clone()));
+            if let Some(targets) = calls.get(&pc) {
+                pending.extend(targets.iter().copied());
+            }
+        }
+        action.write_fields = fields.into_iter().collect();
+    }
+}
+
 fn task_input_counts(p: &Program) -> HashMap<usize, usize> {
     let mut out = HashMap::new();
     let entry_pc = |task: &WeaveMeta| {
@@ -439,7 +571,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
     // handler-side ops may not run in the top-level flow: there is no
     // request there (the host's own message)
     for s in &sites {
-        if s.comp == 0 && matches!(s.op, "show" | "action" | "read" | "write" | "html") {
+        if s.comp == 0 && matches!(s.op, "show" | "action" | "read" | "write" | "html" | "urfield" | "urfields" | "urwrites" | "urlink" | "urdefer") {
             return Err(fail(s.line, format!("uruk: {}: only inside a handler", s.op)));
         }
     }
@@ -520,12 +652,14 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             if fields.iter().filter(|(g, _)| g == f).count() > 1 {
                 return Err(fail(s.line, format!("uruk: model {}: field '{}' is declared twice", name, f)));
             }
-            if !FIELD_TYPES.contains(&t.as_str()) {
+            let is_ref = t.strip_prefix("ref:").map(is_model_ident).unwrap_or(false);
+            if !FIELD_TYPES.contains(&t.as_str()) && !is_ref {
+                let types = if t.starts_with("ref:") { "(int, str, float, bool, ref:Model)" } else { "(int, str, float, bool)" };
                 return Err(fail(
                     s.line,
                     format!(
-                        "uruk: model {}: field '{}' has unknown type '{}' (int, str, float, bool)",
-                        name, f, t
+                        "uruk: model {}: field '{}' has unknown type '{}' {}",
+                        name, f, t, types
                     ),
                 ));
             }
@@ -680,6 +814,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             .unwrap_or_default();
         let param_types = vec![None; params.len()];
         let param_fields = vec![None; params.len()];
+        let write_fields = Vec::new();
         let a = UrukAction {
             name,
             label: label.clone(),
@@ -688,6 +823,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
             params,
             param_types,
             param_fields,
+            write_fields,
             jobs: Vec::new(),
             comp: s.comp,
             line: s.line,
@@ -734,36 +870,32 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
 
     // ---- reads and writes: the "Model.field" operand against the models ----
     for s in &sites {
-        if s.op != "read" && s.op != "write" {
+        if s.op == "urinvoke" { continue; }
+        if s.op == "urwrites" {
+            for op in literal_batch_fields(p, &models, s.pc) {
+                validate_field_operand(&models, dynamic_model, !plan.models.is_empty(), s.line, &op)?;
+                plan.writes.push(UrukFieldSite { op, pc: s.pc, comp: s.comp, line: s.line, file: s.file });
+            }
+            continue;
+        }
+        let is_read = s.op == "read" || s.op == "urfield";
+        let is_write = s.op == "write" || s.op == "urlink";
+        if !is_read && !is_write {
             continue;
         }
         // read: [input][opname]; write: [id][field][value] — the string is
         // one and two below the op respectively
         let Some(k) = back_pub(p, s.pc) else { continue };
-        let field_at = if s.op == "write" { back_pub(p, k) } else { Some(k) };
+        let field_at = if is_write {
+            write_field_at(p, &models, s.pc).or_else(|| back_pub(p, k))
+        } else {
+            Some(k)
+        };
         let Some(field_at) = field_at else { continue };
         let Some(op) = str_at(p, Some(field_at)) else { continue };
-        if let Some(dot) = op.find('.') {
-            let mname = op[..dot].to_string();
-            let field = op[dot + 1..].to_string();
-            match models.get(&mname) {
-                Some(fields) => {
-                    if !fields.iter().any(|(f, _)| *f == field) {
-                        return Err(fail(s.line, format!("uruk: model {} has no field '{}'", mname, field)));
-                    }
-                }
-                None => {
-                    // only decidable when every model was registered
-                    // statically; a dynamic schema anywhere makes an
-                    // unknown name undecidable
-                    if !plan.models.is_empty() && !dynamic_model {
-                        return Err(fail(s.line, format!("uruk: unknown model '{}'", mname)));
-                    }
-                }
-            }
-        }
+        validate_field_operand(&models, dynamic_model, !plan.models.is_empty(), s.line, &op)?;
         let site = UrukFieldSite { op, pc: s.pc, comp: s.comp, line: s.line, file: s.file };
-        if s.op == "read" {
+        if is_read {
             plan.reads.push(site);
         } else {
             plan.writes.push(site);
@@ -833,6 +965,7 @@ fn analyze(p: &Program, plan: &mut UrukPlan) -> Result<(), Diagnostic> {
         .flat_map(|v| v.iter().map(|(_, a)| a.clone()))
         .collect::<Vec<_>>();
     plan.actions.sort_by_key(|a| a.pc);
+    derive_action_writes(p, &component, &mut plan.actions, &plan.writes);
 
     // Infer label boundary contracts before checking templates: a template
     // call can then be checked against the same parameter/result schemas the
@@ -1920,6 +2053,75 @@ updateText: id! draft!\n\
         assert!(names.contains(&("updateText", 2)), "{:?}", names);
         assert!(names.contains(&("isClear", 1)), "{:?}", names);
         assert!(p.labels.iter().all(|l| l.label.starts_with("main:")), "{:?}", p.labels);
+    }
+
+    #[test]
+    fn supervised_write_grants_are_independent_of_action_parameters() {
+        let p = plan_of(
+            "use \"uruk\"\n\
+             \"Note\" { \"text\" \"str\" \"other\" \"int\" \"active\" \"bool\" } model\n\
+             \"/x\" h page\n\
+             ret serve\n\
+             h:\n\
+               persist action\n\
+               \"<p>save</p>\" ret html\n\
+             persist:\n\
+               1 \"Note.text\" \"saved\" write\n\
+               'helper consume\n\
+               ret\n\
+             helper:\n\
+               1 \"Note.other\" 2 write\n\
+               1 \"Note.active\" true write\n\
+               ret 0\n",
+        );
+        let action = p.actions.iter().find(|a| a.name == "persist").expect("persist action");
+        assert_eq!(action.arity, 0);
+        assert!(action.param_fields.is_empty());
+        assert_eq!(action.write_fields, vec!["Note.active".to_string(), "Note.other".to_string(), "Note.text".to_string()]);
+    }
+
+    #[test]
+    fn literal_bulk_writes_and_reference_links_have_precise_grants() {
+        let p = plan_of(
+            "use \"uruk\"\n\
+             \"User\" { \"name\" \"str\" } urmodel\n\
+             \"Note\" { \"text\" \"str\" \"author\" \"ref:User\" } urmodel\n\
+             \"/x\" h urpage\n\
+             ret urserve\n\
+             h:\n\
+               persist uraction\n\
+               1 \"Note.text\" urfield consume\n\
+               2 \"User.name\" urfield consume\n\
+               \"<p>ok</p>\" ret urhtml\n\
+             persist:\n\
+               1 \"Note.text\" urfield consume\n\
+               2 \"User.name\" urfield consume\n\
+               [ { \"id\" 2 \"field\" \"User.name\" \"value\" \"Alice\" }\n\
+                 { \"id\" 1 \"field\" \"Note.text\" \"value\" \"linked\" } ] urwrites\n\
+               1 \"Note.author\" 2 urlink\n\
+               ret\n",
+        );
+        let action = p.actions.iter().find(|a| a.name == "persist").expect("persist action");
+        assert_eq!(action.write_fields, vec!["Note.author".to_string(), "Note.text".to_string(), "User.name".to_string()]);
+    }
+
+    #[test]
+    fn uruk_show_names_are_component_local_across_call_bodies() {
+        let p = compile_uruk(
+            "use \"uruk\"\n\
+             \"Note\" { \"text\" \"str\" } model\n\
+             \"/x\" h page\n\
+             ret serve\n\
+             h:\n\
+               1 \"Note.text\" read title! show\n\
+               'setTitle consume\n\
+               \"<p>{title}</p>\" ret html\n\
+             setTitle:\n\
+               1 \"Note.text\" read title! show\n\
+               ret 0\n",
+        )
+        .expect("component-local show names compile in separate call bodies");
+        assert!(p.uruk.is_some());
     }
 
     // the dump prints the plan (the `--dump-ir=uruk` surface)

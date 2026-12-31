@@ -1,0 +1,30 @@
+use "uruk"
+"Note" { "owner" "int" "text" "str" } urmodel
+true defer_next! consume
+"/x" h urpage
+"/api/note" note api
+ret urserve
+
+h:
+  start uraction
+  1 "Note.text" urfield consume
+  "<p>start</p>" ret urhtml
+
+start:
+  1 work "pipeline" on urbackground consume
+  ret
+
+work: id!
+  id "Note.text" urfield consume
+  defer_next defer_body if
+  id "Note.text" "background" urwrite
+  ret id strict
+
+defer_body:
+  false defer_next! consume
+  100 "paused" urdefer
+  ret 0 strict
+
+note:
+  1 "Note.text" urfield text! urshow
+  ret

@@ -279,32 +279,60 @@ updateText: id! draft!
 
 `consume` discards the local ticket. The host commits the change and its indexing job in the same transaction. A rollback discards both. The indexer uses the revision to avoid overwriting newer content with an older result. Retried submissions of the same action use the original operation key. A timer gets one key per intended firing time.
 
+## Background stage queues
+
+A saved weave can be submitted with `urbackground` and continue after the
+request returns. Each task remains a durable ledger step with its own lease,
+retry policy, input result, and dependency edges. `urdefer` provides delayed
+continuation inside a trusted worker: it exits the current attempt and makes
+the step claimable after the requested delay without consuming the retry
+budget.
+
+Model writes from background workers require an explicitly trusted pool. Set
+`URUK_TRUSTED_POOLS` to a comma-separated list of pool names; those pools get a
+request-scoped unit of work in the parent host with the job's recorded user ID
+and the normal owner/revision checks. All other pools retain the isolated
+read-only worker channel, including in a non-supervised host. `oish-server`
+uses `pipeline` for its stage workers and leaves the default pool isolated.
+
 ## Operation reference
 
 The Uruk build recognizes the following mnemonics in `.n` source. Nmerkar supplies the surrounding syntax, including function values, parameter binds, pass-through stores, literals, `apply`, `consume`, `weave`, `save`, `run` and `ret`.
 
 | Operation | Operands in source order | Result or effect |
 |---|---|---|
-| `model` | Name, field schema | Register a persistent model, its primary key, revision and typed field operations. |
-| `page` | Route pattern, handler | Register a GET handler returning HTML. |
-| `public` | Handler | Allow anonymous reads under the guest policy. Actions retain their own authorization. |
-| `me` | None | Supply the authenticated principal for a private server calculation. |
-| `api` | Route pattern, handler | Register a GET handler whose shown values form a JSON object. |
-| `serve` | None | Start the native host and return its exit status at shutdown. |
-| `read` | Input, operation name | Read an authorized model field or invoke a registered read-only worker operation. |
-| `worker` | Name, callable | Register a read-only worker operation before `ret serve`. |
-| `write` | Record ID, field path, value | Validate the change and stage it in the current transaction. |
-| `show` | Named value | Publish the binding in this component. For a ticket, publish its projected result and status. |
-| `action` | Named label | Expose the label to declarative event bindings and optional scripts as an authenticated POST action. |
-| `html` | Literal markup | Render the shown values and generate event listeners for bound actions. |
-| `on` | Callable or saved weave, pool name | Produce a target bound to the named environment. Execution starts at invocation or submission. |
-| `job` | Arguments, target | Submit a durable run and yield its ticket. In an action the ticket is provisional until commit. |
-| `input` | None | Read the frozen argument supplied to a submitted weave. |
-| `every` | Zero-argument target, interval | Register recurring work under a service identity. |
-| `status` | Ticket | The job’s queued/running/done/failed/cancelled state. |
-| `result` | Ticket | Wait for and validate the job’s result. |
-| `events` | Ticket | The job’s durable event history. |
-| `cancel` | Ticket | Request cancellation of the job. |
+| `urmodel` | Name, field schema | Register a persistent model, its primary key, revision and typed field operations. |
+| `urpage` | Route pattern, handler | Register a GET handler returning HTML. |
+| `urpublic` | Handler | Allow anonymous reads under the guest policy. Actions retain their own authorization. |
+| `urme` | None | Supply the authenticated principal for a private server calculation. |
+| `urapi` | Route pattern, handler | Register a GET handler whose shown values form a JSON object. |
+| `urserve` | None | Start the native host and return its exit status at shutdown. |
+| `urfield` | Record ID, `"Model.field"` | Read one authorized model field. |
+| `urfields` | List of `{id field}` descriptors | Read authorized fields in descriptor order; `[id field]` pairs are also accepted. |
+| `urinvoke` | Input, worker name | Invoke a registered read-only worker operation. |
+| `urworker` | Name, callable | Register a read-only worker operation before `ret urserve`. |
+| `urwrite` | Record ID, field path, value | Validate and stage one field change in the current transaction. |
+| `urwrites` | List of `{id field value}` descriptors | Stage and coalesce changes across rows and models; `[id field value]` triples are also accepted. |
+| `urlink` | Source ID, `"Model.ref"`, target ID | Stage a validated many-to-one reference. |
+| `urshow` | Named value | Publish the binding in this component. For a ticket, publish its projected result and status. |
+| `uraction` | Named label | Expose the label to declarative event bindings and optional scripts as an authenticated POST action. |
+| `urhtml` | Literal markup | Render the shown values and generate event listeners for bound actions. |
+| `uron` | Callable or saved weave, pool name | Produce a target bound to the named environment. Execution starts at invocation or submission. |
+| `urjob` | Arguments, target | Submit a durable run and yield its ticket. In an action the ticket is provisional until commit. |
+| `urbackground` | Arguments, target | Submit durable work without waiting for its result; uses the same ticket and idempotency rules as `urjob`. |
+| `urdefer` | Delay milliseconds, reason | Defer the current trusted worker step without consuming its retry budget; staged writes or submissions are refused. |
+| `urinput` | None | Read the frozen argument supplied to a submitted weave. |
+| `urevery` | Zero-argument target, interval | Register recurring work under a service identity. |
+| `urstatus` | Ticket | The job’s queued/running/done/failed/cancelled state. |
+| `urresult` | Ticket | Wait for and validate the job’s result. |
+| `urevents` | Ticket | The job’s durable event history. |
+| `urcancel` | Ticket | Request cancellation of the job. |
+
+The original operation names remain deprecated compatibility aliases. New
+applications should use the `ur...` forms above. Batch descriptors are ordinary
+request-local dictionaries or lists, not native model pointers or capabilities.
+A schema field declared `ref:OtherModel` is an integer many-to-one reference;
+`urlink` validates its target and does not implicitly traverse linked rows.
 
 Routes require authentication by default. `"/" home public page` permits a guest to load the home page. `me "id" get` retrieves the current user ID inside an authenticated handler. Route parameters bind in path order. The editor’s `id` is an integer inferred from the key of `Note`. An action receives the verified route parameters first and browser arguments afterward. The writable field determines the type of `draft`. An ambiguous contract requires an explicit schema at registration. Conflicting routes and incompatible arguments fail the build.
 

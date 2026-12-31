@@ -1,0 +1,5 @@
+use "uruk"
+pub helper:
+  1 "Note.other" 2 write
+  1 "Note.active" true write
+  ret 0

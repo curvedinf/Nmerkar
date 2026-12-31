@@ -340,7 +340,7 @@ static char* uruk_json_for_script(const char* json) {
    crosses the boundary only by copy — in on `write`, out on `read`. */
 enum { URK_INT, URK_FLOAT, URK_BOOL, URK_STR };
 typedef struct UrukValue { int tag; int64_t i; double f; char* s; } UrukValue;
-typedef struct UrukField { char* name; char* type; int tag; } UrukField;
+typedef struct UrukField { char* name; char* type; int tag; char* ref_model; } UrukField;
 typedef struct UrukRow { long long id; long long revision; UrukValue* vals; } UrukRow;
 typedef struct UrukTable { UrukRow* rows; int n, cap; } UrukTable;
 struct UrukModel {

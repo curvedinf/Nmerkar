@@ -113,6 +113,10 @@
      is a value; pending and error are not. An action is never ready: it has
      no value, only pending and error. ---- */
   var state = {};
+  var bindingListeners = {};
+  var derivedBindings = {};
+  var localModels = {};
+  var servops = {};
   function slot(name) {
     if (!state[name]) {
       state[name] = {
@@ -121,6 +125,18 @@
       };
     }
     return state[name];
+  }
+  function bindingSnapshot(name) {
+    var s = slot(name);
+    return {
+      value: s.v,
+      present: s.present,
+      pending: s.pending,
+      error: s.error,
+      reload: s.reload,
+      job: s.job,
+      ready: s.ready
+    };
   }
   /* a page's data block becomes the state: every binding it shows settles
      its slot (a value — null included — pending, or an error), and one it
@@ -142,18 +158,187 @@
       else if (b && 'error' in b) { s.error = b.error; s.pending = false; s.v = null; }
       else { s.v = b ? b.v : null; s.pending = false; s.error = null; }
     });
+    Object.keys(localModels).forEach(function (name) {
+      if (!Object.prototype.hasOwnProperty.call(bindings, name)) return;
+      var b = bindings[name];
+      if (b && (b.pending || 'error' in b)) return;
+      var m = localModels[name];
+      m.committed = b ? b.v : null;
+      if (!m.dirty) m.value = m.committed;
+    });
     Object.keys(state).forEach(function (name) {
-      if (actions[name] || Object.prototype.hasOwnProperty.call(bindings, name)) return;
+      if (actions[name] || derivedBindings[name] || Object.prototype.hasOwnProperty.call(bindings, name)) return;
       var s = state[name];
       s.v = null; s.present = false; s.pending = false; s.error = null; s.reload = false; s.job = 0;
     });
+    installServops();
   }
   hydrate(D);
   var listeners = [];
   function emit() {
+    Object.keys(derivedBindings).forEach(recomputeDerived);
     listeners.forEach(function (f) { try { f(); } catch (e) { console.error(e); } });
+    Object.keys(bindingListeners).forEach(function (name) {
+      (bindingListeners[name] || []).slice().forEach(function (entry) {
+        var current = stringifyJSON(bindingSnapshot(name));
+        if (current === entry.previous) return;
+        entry.previous = current;
+        try { entry.callback(bindingSnapshot(name)); } catch (e) { console.error(e); }
+      });
+    });
   }
   function onChange(f) { listeners.push(f); }
+  function onBinding(name, callback) {
+    var entry = { callback: callback, previous: stringifyJSON(bindingSnapshot(name)) };
+    (bindingListeners[name] || (bindingListeners[name] = [])).push(entry);
+    try { callback(bindingSnapshot(name)); } catch (e) { console.error(e); }
+    return function () {
+      var list = bindingListeners[name] || [];
+      var index = list.indexOf(entry);
+      if (index >= 0) list.splice(index, 1);
+    };
+  }
+  function recomputeDerived(name) {
+    var d = derivedBindings[name];
+    if (!d) return;
+    var args = [], pending = false, error = null;
+    d.dependencies.forEach(function (dependency) {
+      var s = slot(dependency);
+      if (s.error && !error) error = s.error;
+      if (s.pending || !s.present) pending = true;
+      args.push(s.v);
+    });
+    var s = slot(name);
+    s.present = true;
+    s.job = 0;
+    s.reload = false;
+    if (error) {
+      s.v = null; s.pending = false; s.error = error;
+    } else if (pending) {
+      s.v = null; s.pending = true; s.error = null;
+    } else {
+      try {
+        s.v = d.compute.apply(null, args);
+        s.pending = false; s.error = null;
+      } catch (e) {
+        s.v = null; s.pending = false; s.error = e.message || String(e);
+      }
+    }
+  }
+  function derived(name, dependencies, compute) {
+    if (!Array.isArray(dependencies) || typeof compute !== 'function') {
+      throw new Error('uruk: derived expects a dependency list and a function');
+    }
+    derivedBindings[name] = { dependencies: dependencies.slice(), compute: compute };
+    recomputeDerived(name);
+    emit();
+    return function () {
+      delete derivedBindings[name];
+      var s = slot(name);
+      s.v = null; s.present = false; s.pending = false; s.error = null; s.reload = false; s.job = 0;
+      emit();
+    };
+  }
+  function model(name, initialValue) {
+    if (localModels[name]) return localModels[name].api;
+    var m = { value: initialValue, committed: initialValue, dirty: false, api: null };
+    var initialSlot = slot(name);
+    if (!initialSlot.present) {
+      initialSlot.v = initialValue;
+      initialSlot.present = true;
+    }
+    m.api = {
+      get: function () { return m.value; },
+      set: function (value) {
+        m.value = value;
+        m.dirty = true;
+        var s = slot(name);
+        s.v = value;
+        s.present = true;
+        s.pending = false;
+        s.error = null;
+        s.edit = (s.edit || 0) + 1;
+        emit();
+      },
+      committed: function () { return m.committed; },
+      commit: function () {
+        m.committed = m.value;
+        m.dirty = false;
+        var s = slot(name);
+        s.v = m.value;
+        s.present = true;
+        s.pending = false;
+        s.error = null;
+        emit();
+      },
+      reset: function () {
+        m.value = m.committed;
+        m.dirty = false;
+        var s = slot(name);
+        s.v = m.value;
+        s.present = true;
+        s.pending = false;
+        s.error = null;
+        s.edit = (s.edit || 0) + 1;
+        emit();
+      }
+    };
+    localModels[name] = m;
+    return m.api;
+  }
+  function optimistic(name, value, action) {
+    var s = slot(name);
+    var previous = bindingSnapshot(name);
+    var edit = (s.edit || 0) + 1;
+    s.edit = edit;
+    s.v = value;
+    s.present = true;
+    s.pending = true;
+    s.error = null;
+    s.reload = false;
+    emit();
+    return Promise.resolve().then(action).then(function (result) {
+      s.pending = false;
+      emit();
+      return result;
+    }).catch(function (e) {
+      if (s.edit === edit) {
+        s.v = previous.value;
+        s.present = previous.present;
+        s.pending = previous.pending;
+        s.error = previous.error;
+        s.reload = previous.reload;
+        s.job = previous.job;
+      }
+      s.pending = false;
+      if (!s.error) s.error = e.message || 'failed';
+      emit();
+      throw e;
+    });
+  }
+  function normalizeServopArgs(name, args) {
+    if (Array.isArray(args)) return args;
+    var schema = D.actionSchemas && D.actionSchemas[name];
+    if (!schema) return args || {};
+    var out = {};
+    if (args && typeof args === 'object') {
+      schema.forEach(function (field) {
+        if (Object.prototype.hasOwnProperty.call(args, field.name)) out[field.name] = args[field.name];
+      });
+    }
+    return out;
+  }
+  function installServops() {
+    var names = {};
+    (D.actions || []).forEach(function (name) { names[name] = true; });
+    Object.keys(D.actionSchemas || {}).forEach(function (name) { names[name] = true; });
+    Object.keys(names).forEach(function (name) {
+      if (servops[name]) return;
+      servops[name] = function (args) {
+        return call(name, normalizeServopArgs(name, args));
+      };
+    });
+  }
 
   /* ---- durable job event stream ---- */
   var streamSource = null, streamTimer = null, streamRefreshPending = false;
@@ -602,7 +787,8 @@
   }
 
   /* ---- the public face for scripts ---- */
-  window.uruk = {
+  var publicApi = window.uruk || {};
+  Object.assign(publicApi, {
     data: D,
     path: PATH,
     b: function (name) { return state[name] ? state[name].v : undefined; },
@@ -610,6 +796,14 @@
     action: call,
     run: run,
     onChange: onChange,
+    onBinding: onBinding,
+    derived: derived,
+    model: model,
+    optimistic: optimistic,
+    pending: function (name) { return slot(name).pending; },
+    error: function (name) { return slot(name).error; },
+    ready: function (name) { return slot(name).ready; },
+    servops: servops,
     apply: apply,
     /* the page as the server holds it now, applied in place (after a conflict) */
     refresh: function () {
@@ -621,7 +815,13 @@
     },
     cursor: function () { return streamCursor; },
     reconnectStream: connectStream
-  };
+  });
+  if (window.__NK_CLIENT) {
+    Object.keys(window.__NK_CLIENT).forEach(function (name) {
+      if (!(name in publicApi)) publicApi[name] = window.__NK_CLIENT[name];
+    });
+  }
+  window.uruk = publicApi;
   connectStream();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
   else bind();

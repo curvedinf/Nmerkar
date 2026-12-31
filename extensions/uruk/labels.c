@@ -124,6 +124,22 @@ static void uruk_label_tables_check(void) {
    when the label cannot be found. The name recorded in the cell is the
    durable record's, so diagnostics name what ran. */
 static int uruk_label_by_name(const char* name, int arity, Cell* fn) {
+#ifdef UF_URUK_HAS_LTAB
+  /* The build plan is complete even when a label has never been referenced
+   * by the parent process. Prefer it over the site/spawn fallback, whose
+   * tables need not have the same cardinality in a multi-TU build. */
+  if (uf_uruk_ltab) {
+    const char* tail = strrchr(name, ':');
+    tail = tail ? tail + 1 : name;
+    for (long i = 0; i < uf_uruk_ltab_n; i++) {
+      const UrukLabelEntry* e = &uf_uruk_ltab[i];
+      if (!strcmp(e->label, name) || !strcmp(e->name, name) || !strcmp(e->name, tail)) {
+        *fn = uruk_label_cell_from_table(e);
+        return 1;
+      }
+    }
+  }
+#endif
   /* 1. the running program's own references: exact name */
   pthread_mutex_lock(&uf_fn_mu);
   UfFn* found = 0;

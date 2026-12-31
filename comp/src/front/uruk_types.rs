@@ -459,6 +459,18 @@ fn infer_one(
                             }
                         }
                     }
+                    "op_uruk_urfield" if ops.len() == 2 => {
+                        require_param(required, label, &ops, 0, "int");
+                    }
+                    "op_uruk_urinvoke" if ops.len() == 2 => {
+                        if let Some(op) = ops[1].text.as_deref() {
+                            if let Some(wanted) = worker_required.get(op).and_then(|v| v.first()) {
+                                if wanted.ty != "unknown" {
+                                    require_param(required, label, &ops, 0, &wanted.ty);
+                                }
+                            }
+                        }
+                    }
                     "op_uruk_write" if ops.len() == 3 => {
                         if let Some(op) = ops[1].text.as_deref() {
                             if let Some((model, field)) = op.split_once('.') {
@@ -481,6 +493,21 @@ fn infer_one(
                             }
                         }
                     }
+                    "op_uruk_urfield" if ops.len() == 2 => {
+                        if let Some(op) = ops[1].text.as_deref() {
+                            if let Some((model, field)) = op.split_once('.') {
+                                out = models.get(model).and_then(|fields| fields.iter().find(|(name, _)| name == field).map(|(_, ty)| {
+                                    if ty.starts_with("ref:") { scalar("int") } else { scalar(ty) }
+                                })).unwrap_or_else(unknown);
+                            }
+                        }
+                    }
+                    "op_uruk_urinvoke" if ops.len() == 2 => {
+                        if let Some(op) = ops[1].text.as_deref() {
+                            out = worker_results.get(op).cloned().unwrap_or_else(unknown);
+                        }
+                    }
+                    "op_uruk_urfields" if ops.len() == 1 => out = list(None),
                     "op_uruk_input" => out = input_vals.get(label).cloned().unwrap_or_else(unknown),
                     "op_uruk_result" => out = unknown(),
                     "op_uruk_status" | "op_uruk_cancel" => out = scalar("str"),

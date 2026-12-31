@@ -1111,7 +1111,11 @@ fn gen_js_inner(
         }
         o.push_str("};\n");
         o.push_str("if (typeof module !== \"undefined\") module.exports = __NK_CLIENT;\n");
-        o.push_str("if (typeof window !== \"undefined\") window.__NK_CLIENT = __NK_CLIENT;\n");
+        o.push_str("if (typeof window !== \"undefined\") {\n");
+        o.push_str("  window.__NK_CLIENT = __NK_CLIENT;\n");
+        o.push_str("  var __urukPublic = window.uruk || (window.uruk = {});\n");
+        o.push_str("  Object.keys(__NK_CLIENT).forEach(function(k){ if (!(k in __urukPublic)) __urukPublic[k] = __NK_CLIENT[k]; });\n");
+        o.push_str("}\n");
         return o;
     }
     // The library surface: one `run(env)` per compiled program. env is

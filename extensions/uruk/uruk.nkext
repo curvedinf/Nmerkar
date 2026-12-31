@@ -5,26 +5,62 @@
 ; The durable-job ledger is SQLite: `link sqlite3` puts -lsqlite3 on the
 ; build (URUK_DB selects the file; jobs.c opens it on first use).
 link sqlite3
+
+; Original spellings remain temporarily as deprecated compatibility aliases.
+; New applications should use the ur... names below.
 op model 2 0 usage "name schema → | register a persistent model: typed fields, an integer key, a revision; an owner field keeps rows to that principal"
 op page 2 0 usage "route handler → | register a GET handler that returns HTML (the route's :name segments are its parameters)"
 op public 1 1 usage "handler → handler | the next page or api registration allows anonymous reads"
 op me 0 1 usage "→ {id name} | the authenticated principal; null in an anonymous request"
 op api 2 0 usage "route handler → | register a GET handler whose shown values are its JSON object"
 op serve 0 1 usage "→ status | start the host (URUK_ADDR, URUK_PORT) and return at shutdown"
-op read 2 1 usage "input opname → value | an authorized model field (input: the record id) or a registered worker operation"
-op worker 2 0 usage "name callable → | register a read-only worker operation under its name (before ret serve)"
-op write 3 0 usage "id field value → | validate the change and stage it in the action's transaction"
-op show 1 0 push-source-name usage "named value → | publish the binding in this component; a ticket publishes its result and status (pending until the job is done)"
-op action 1 0 usage "handler → | expose the label to the browser as an authenticated POST action"
-op html 1 1 usage "markup → page | render the template with the shown values"
-op on 2 1 usage "callable pool → target | bind the label to the named worker pool; execution starts at submission (job) — the target is a value, so `apply` on it is not the core FNAPPLY"
-op job 2 1 usage "args target → ticket | submit a durable run with the frozen args (a list spreads over the label's parameters); the ticket is a map {__uruk_job: id}"
-op input 0 1 usage "→ value | inside a worker step: the frozen argument the job was submitted with"
-op every 2 0 usage "target interval → | register recurring work (interval: 500ms, 15m, 2h …), one job per intended firing time"
-op status 1 1 usage "ticket → str | the job's state: queued, running, done, failed or cancelled"
-op result 1 1 usage "ticket → value | wait (URUK_JOB_WAIT_MS) for the job's result; a failed or cancelled job dies contained"
-op events 1 1 usage "ticket → list | the job's event history, oldest first: {id at job event detail}"
-op cancel 1 1 usage "ticket → str | request cancellation: a queued job stops now, a running one stops after its current attempt"
+op read 2 1 usage "input opname → value | deprecated: use urfield for a model field or urinvoke for a worker operation"
+op worker 2 0 usage "name callable → : register a read-only worker operation before ret serve"
+op write 3 0 usage "id field value → | deprecated: use urwrite"
+op show 1 0 push-source-name usage "named value → | deprecated: use urshow"
+op action 1 0 usage "handler → | deprecated: use uraction"
+op html 1 1 usage "markup → page | deprecated: use urhtml"
+op on 2 1 usage "callable pool → target | deprecated: use uron"
+op job 2 1 usage "args target → ticket | deprecated: use urjob"
+op input 0 1 usage "→ value | deprecated: use urinput"
+op every 2 0 usage "target interval → | deprecated: use urevery"
+op status 1 1 usage "ticket → str | deprecated: use urstatus"
+op result 1 1 usage "ticket → value | deprecated: use urresult"
+op events 1 1 usage "ticket → list | deprecated: use urevents"
+op cancel 1 1 usage "ticket → str | deprecated: use urcancel"
+
+; Prefixed source names. helper= keeps the existing runtime implementation
+; and compiler contract analysis stable during the compatibility period.
+op urmodel 2 0 helper=op_uruk_model usage "name schema → | register a persistent model"
+op urpage 2 0 helper=op_uruk_page usage "route handler → | register a GET page handler"
+op urpublic 1 1 helper=op_uruk_public usage "handler → handler | allow the next page/api registration to be public"
+op urme 0 1 helper=op_uruk_me usage "→ {id name} | authenticated principal"
+op urapi 2 0 helper=op_uruk_api usage "route handler → | register a GET JSON API handler"
+op urserve 0 1 helper=op_uruk_serve usage "→ status | start the host"
+op urworker 2 0 helper=op_uruk_worker usage "name callable → | register a read-only worker operation"
+op urwrite 3 0 helper=op_uruk_write usage "id field value → | stage one model-field write"
+op urshow 1 0 push-source-name helper=op_uruk_show usage "named value → | publish a component binding"
+op uraction 1 0 helper=op_uruk_action usage "handler → | expose an authenticated POST action"
+op urhtml 1 1 helper=op_uruk_html usage "markup → page | render a page"
+op uron 2 1 helper=op_uruk_on usage "callable pool → target | bind a worker target"
+op urjob 2 1 helper=op_uruk_job usage "args target → ticket | submit durable work"
+op urbackground 2 1 helper=op_uruk_job usage "args target → ticket | submit durable work without waiting for its result"
+op urdefer 2 0 helper=op_uruk_urdefer js=no usage "delay-ms reason → | defer the current trusted worker step without consuming its retry budget"
+op urinput 0 1 helper=op_uruk_input usage "→ value | frozen worker input"
+op urevery 2 0 helper=op_uruk_every usage "target interval → | register recurring work"
+op urstatus 1 1 helper=op_uruk_status usage "ticket → str | job state"
+op urresult 1 1 helper=op_uruk_result usage "ticket → value | wait for a job result"
+op urevents 1 1 helper=op_uruk_events usage "ticket → list | job event history"
+op urcancel 1 1 helper=op_uruk_cancel usage "ticket → str | request cancellation"
+
+; Field access is split from worker invocation. Batch descriptors are ordinary
+; dictionaries/lists, not native pointers or cross-request capabilities.
+op urfield 2 1 helper=op_uruk_urfield usage "id field → value | read one authorized model field"
+op urfields 1 1 helper=op_uruk_urfields js=no usage "list → list | read descriptor dictionaries {id field}; values preserve input order"
+op urinvoke 2 1 helper=op_uruk_urinvoke usage "input operation → value | invoke a registered read-only worker operation"
+op urwrites 1 0 helper=op_uruk_urwrites js=no usage "list → | stage write descriptors {id field value}; coalesced per row at commit"
+op urlink 3 0 helper=op_uruk_urlink js=no usage "source-id field target-id → | stage a many-to-one model reference"
+
 asset client client.js
 c core.c
 c store.c

@@ -519,7 +519,7 @@ pub fn check_strictness(p: &mut Program) -> Result<(), Diagnostic> {
                             }
                             let ops: Vec<SEntry> = s.split_off(s.len() - pops as usize);
                             let boundary_value = match h {
-                                "op_uruk_input" | "op_uruk_read" | "op_uruk_result" | "op_uruk_me" => true,
+                                "op_uruk_input" | "op_uruk_read" | "op_uruk_urfield" | "op_uruk_urfields" | "op_uruk_urinvoke" | "op_uruk_result" | "op_uruk_me" => true,
                                 "op_uruk_show" => ops.first().map(|e| !e.addr).unwrap_or(false),
                                 _ => false,
                             };

@@ -167,6 +167,35 @@ pub fn resolve_locals(p: &mut Program, extra_shared: std::collections::HashSet<S
     }
     let mut ins_body = compute_ins_body(p);
 
+    // Uruk's public bindings are component-local: two handlers may both show
+    // `title`, for example, while their frames remain independent. Record the
+    // source names used by `show` so the general multi-body assignment check
+    // does not reject that intentional Uruk shape. The later cross-body read
+    // check still applies unchanged.
+    let has_uruk = p.ops().any(|i| matches!(i, Ins::Simple(h) if h.starts_with("op_uruk_")));
+    let mut uruk_show_names = std::collections::HashSet::new();
+    if has_uruk {
+        for (i, instruction) in p.ins.iter().enumerate() {
+            if !matches!(instruction.op, Ins::Simple(h) if h == "op_uruk_show") {
+                continue;
+            }
+            let mut j = i;
+            while j > 0 {
+                j -= 1;
+                match p.ins[j].op {
+                    Ins::PushS(idx) => {
+                        if let Some(name) = p.strings.get(idx) {
+                            uruk_show_names.insert(name.clone());
+                        }
+                        break;
+                    }
+                    Ins::Flush | Ins::Strict | Ins::Loose | Ins::Nop => continue,
+                    _ => break,
+                }
+            }
+        }
+    }
+
     // Step 4: Collect local names per body, assigning slot IDs.
     // Step 4.5 (v14): shared-variable scope resolution. A name assigned at
     // top level (body 0) declares a SHARED var (atomic, cross-thread, visible
@@ -234,8 +263,8 @@ pub fn resolve_locals(p: &mut Program, extra_shared: std::collections::HashSet<S
         // spawn/call contexts), so the writes do not alias. Declare it shared
         // (top-level assignment) or rename.
         for (n, bodies) in &assigned_in {
-            if shared.contains(*n) {
-                continue; // shared vars are frame-independent by design
+            if shared.contains(*n) || (has_uruk && uruk_show_names.contains(*n)) {
+                continue; // shared vars and component-local Uruk bindings are frame-independent
             }
             let mut distinct: Vec<usize> = bodies.clone();
             distinct.sort();

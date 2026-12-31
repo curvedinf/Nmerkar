@@ -1,0 +1,21 @@
+use "uruk"
+"Note" { "text" "str" "other" "int" "active" "bool" } model
+
+"/x" h page
+"/api/note/:id" note api
+ret serve
+
+h:
+  persist action
+  "<form onSubmit={persist}><button>Create</button></form>" ret html
+
+persist:
+  1 "Note.text" "created" write
+  'helper consume
+  ret
+
+note: id!
+  id "Note.text" read text! show
+  id "Note.other" read other! show
+  id "Note.active" read active! show
+  ret

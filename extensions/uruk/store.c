@@ -173,14 +173,14 @@ static int uruk_model_field(UrukModel* m, const char* name) {
   return -1;
 }
 static int uruk_type_tag(const char* t) {
-  if (!strcmp(t, "int")) return URK_INT;
+  if (!strcmp(t, "int") || !strncmp(t, "ref:", 4)) return URK_INT;
   if (!strcmp(t, "str")) return URK_STR;
   if (!strcmp(t, "float")) return URK_FLOAT;
   if (!strcmp(t, "bool")) return URK_BOOL;
   return -1;
 }
 static void uruk_model_free(UrukModel* m) {
-  for (int i = 0; i < m->nfields; i++) { free(m->fields[i].name); free(m->fields[i].type); }
+  for (int i = 0; i < m->nfields; i++) { free(m->fields[i].name); free(m->fields[i].type); free(m->fields[i].ref_model); }
   free(m->fields);
   free(m->name);
   free(m->table);
@@ -226,8 +226,10 @@ static void op_uruk_model(Ctx* cx) {
     if (s->st[i] != 1) continue;
     const char* fn = uruk_cstr(s->keys[i]);
     const char* ft = uruk_cstr(s->vals[i]);
+    int is_ref = !strncmp(ft, "ref:", 4);
     int tag = uruk_type_tag(ft);
-    if (!*fn) snprintf(buf, sizeof(buf), "model %s: a field needs a name", name);
+    if (is_ref && !uruk_ident_ok(ft + 4)) snprintf(buf, sizeof(buf), "model %s: field '%s' has an invalid reference target", name, fn);
+    else if (!*fn) snprintf(buf, sizeof(buf), "model %s: a field needs a name", name);
     else if (!uruk_ident_ok(fn)) snprintf(buf, sizeof(buf), "model %s: field name '%s' must be an identifier of at most 63 characters", name, fn);
     else if (!strcmp(fn, "id") || !strcmp(fn, "revision"))
       snprintf(buf, sizeof(buf), "model %s: '%s' is implicit (the key and the revision) and cannot be declared", name, fn);
@@ -243,6 +245,7 @@ static void op_uruk_model(Ctx* cx) {
       m->fields[m->nfields].name = uruk_strdup(fn);
       m->fields[m->nfields].type = uruk_strdup(ft);
       m->fields[m->nfields].tag = tag;
+      m->fields[m->nfields].ref_model = is_ref ? uruk_strdup(ft + 4) : 0;
       if (!strcmp(fn, "owner")) {
         has_owner = 1;
         if (tag != URK_INT) snprintf(buf, sizeof(buf), "model %s: an 'owner' field is an int (the principal's id)", name);
@@ -644,6 +647,39 @@ static long long uruk_req_expected(UrukSeen* s) { return s->at_start >= 0 ? s->a
    record id is a positive integer. A record that does not exist yet reads
    as its field's own value (an empty text is a value); the first write
    creates it. */
+/* Read one model field in the current request. The returned cell is rooted
+   in the request before it is returned to a batch or pushed to the stack. */
+static Cell uruk_read_one(UrukReq* r, Cell in, Cell opc) {
+  const char* op = uruk_cstr(opc);
+  if (!r) uruk_fail("read: a model field is only inside a handler (a worker step reads a worker operation)");
+  uruk_req_keep(r, opc);
+  UrukModel* m = 0;
+  int field = uruk_ref(op, &m);
+  if (in.tag != T_INT) uruk_reject(400, "read %s: the record id is a positive integer, not %s", op, uruk_cell_name(in));
+  long long id = in.i;
+  if (id <= 0) uruk_reject(400, "read %s: the record id is a positive integer, not %lld", op, id);
+  UrukRowInfo info;
+  uruk_row_info(m, id, &info);
+  if (info.exists) uruk_authorize(r, m, info.owner, id);
+  uruk_req_note(r, m, id, info.revision);
+  /* A staged write is part of the same unit of work. Later reads in the
+     action see the newest pending value, while commit still validates the
+     original expected revision. */
+  for (int i = r->nwrites; i-- > 0;) {
+    UrukWrite* w = &r->writes[i];
+    if (w->m == m && w->id == id && w->field == field) return uruk_value_cell(r, &w->v);
+  }
+  UrukValue v;
+  if (!info.exists) {
+    if (!uruk_value_empty(m->fields[field].tag, &v)) die("uruk: out of memory");
+  } else if (!uruk_row_value(m, id, field, &v)) {
+    die("uruk: out of memory");
+  }
+  Cell out = uruk_value_cell(r, &v);
+  uruk_value_clear(&v);
+  return out;
+}
+
 static void op_uruk_read(Ctx* cx) {
   uruk_sup_require_channel(URUK_SUP_OP_READ, "read");
   UrukReq* r = uruk_req;
@@ -653,40 +689,72 @@ static void op_uruk_read(Ctx* cx) {
     uruk_worker_read(cx, in, opc);
     return;
   }
-  if (!r) uruk_fail("read: a model field is only inside a handler (a worker step reads a worker operation)");
-  uruk_req_keep(r, opc);
-  UrukModel* m = 0;
-  int field = uruk_ref(op, &m);
-  if (in.tag != T_INT) uruk_reject(400, "read %s: the record id is a positive integer, not %s", op, uruk_cell_name(in));
-  long long id = in.i;
-  if (id <= 0) uruk_reject(400, "read %s: the record id is a positive integer, not %lld", op, id);
-  /* the checks come first; the value is copied only once they hold (a
-     refusal is a die, and what a die skips is never freed) */
-  UrukRowInfo info;
-  uruk_row_info(m, id, &info);
-  if (info.exists) uruk_authorize(r, m, info.owner, id);
-  uruk_req_note(r, m, id, info.revision);
-  UrukValue v;
-  if (!info.exists) {
-    if (!uruk_value_empty(m->fields[field].tag, &v)) die("uruk: out of memory");
-  } else if (!uruk_row_value(m, id, field, &v)) {
-    die("uruk: out of memory");
-  }
-  pushc(cx, uruk_value_cell(r, &v));
-  uruk_value_clear(&v);
+  pushc(cx, uruk_read_one(r, in, opc));
 }
+
+static void op_uruk_urfield(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_READ, "urfield");
+  UrukReq* r = uruk_req;
+  Cell opc = pop(cx), in = pop(cx);
+  if (!strchr(uruk_cstr(opc), '.')) uruk_fail("urfield: expected a Model.field string");
+  pushc(cx, uruk_read_one(r, in, opc));
+}
+
+static void op_uruk_urinvoke(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_READ, "urinvoke");
+  Cell opc = pop(cx), in = pop(cx);
+  if (strchr(uruk_cstr(opc), '.')) uruk_fail("urinvoke: expected a registered worker operation name");
+  uruk_worker_read(cx, in, opc);
+}
+
+/* A read descriptor is { "id": int, "field": "Model.field" }. A two-item
+   list [id, field] is accepted as a compact alternative. No descriptor is a
+   capability: every item is authorized and revision-checked when resolved. */
+static int uruk_read_descriptor(Cell d, Cell* id, Cell* field) {
+  if (uruk_as_map(d)) return uruk_map_get(d, "id", id) && uruk_map_get(d, "field", field);
+  Dyn* l = uruk_as_list(d);
+  if (l && l->len == 2) {
+    *id = l->data[0];
+    *field = l->data[1];
+    return 1;
+  }
+  return 0;
+}
+
+static void op_uruk_urfields(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_READ, "urfields");
+  UrukReq* r = uruk_req;
+  if (!r) uruk_fail("urfields: only inside a handler");
+  Cell listc = pop(cx);
+  Dyn* inputs = uruk_as_list(listc);
+  if (!inputs) uruk_reject(400, "urfields: expected a list of read descriptors");
+  uruk_req_keep(r, listc);
+  Dyn* out = uf_dyn_new(inputs->len ? inputs->len : 1);
+  UF_PROTECT(&out);
+  Cell outc = uf_mkp(out);
+  uruk_req_keep(r, outc);
+  for (uint64_t i = 0; i < inputs->len; i++) {
+    Cell id, field;
+    if (!uruk_read_descriptor(inputs->data[i], &id, &field) || !uruk_is_str(field) || !strchr(uruk_cstr(field), '.')) {
+      uruk_reject(400, "urfields: item %llu needs {id field} with a Model.field string", (unsigned long long)i);
+    }
+    Cell value = uruk_read_one(r, id, field);
+    uruk_req_keep(r, value);
+    uf_dyn_push(&out, value);
+  }
+  UF_UNPROTECT();
+  pushc(cx, outc);
+}
+
 /* `write` — record id, field path, value → : validate the change and stage
    it in the action's transaction. The write is marked with the revision
    the request first knew the row at — the one the principal was shown —
    and the commit refuses it when the row has moved on (a revision
    conflict). A row the request never came to know cannot be written: read
    it first. */
-static void op_uruk_write(Ctx* cx) {
-  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "write");
-  UrukReq* r = uruk_req;
+static void uruk_stage_write(UrukReq* r, Cell idc, Cell opc, Cell v) {
   if (!r) uruk_fail("write: only inside a handler");
   if (!r->in_action) uruk_reject(405, "write: a change needs an action (a GET handler may only read)");
-  Cell v = pop(cx), opc = pop(cx), idc = pop(cx);
   uruk_req_keep(r, opc);
   uruk_req_keep(r, v);
   const char* op = uruk_cstr(opc);
@@ -695,8 +763,6 @@ static void op_uruk_write(Ctx* cx) {
   if (idc.tag != T_INT) uruk_reject(400, "write %s: the record id is a positive integer, not %s", op, uruk_cell_name(idc));
   long long id = idc.i;
   if (id <= 0) uruk_reject(400, "write %s: the record id is a positive integer, not %lld", op, id);
-  /* every refusal comes before the value is copied into the store's memory:
-     a refusal is a die, and what a die skips is never freed */
   int tag = m->fields[field].tag;
   if (!uruk_cell_is(tag, v)) uruk_reject(400, "write %s: expected %s, got %s", op, uruk_tag_name(tag), uruk_cell_name(v));
   UrukRowInfo info;
@@ -719,6 +785,71 @@ static void op_uruk_write(Ctx* cx) {
   r->writes[r->nwrites].expected = uruk_req_expected(s);
   r->writes[r->nwrites].v = val;
   r->nwrites++;
+}
+
+static void op_uruk_write(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "write");
+  Cell v = pop(cx), opc = pop(cx), idc = pop(cx);
+  uruk_stage_write(uruk_req, idc, opc, v);
+}
+
+static int uruk_write_descriptor(Cell d, Cell* id, Cell* field, Cell* value) {
+  if (uruk_as_map(d)) return uruk_map_get(d, "id", id) && uruk_map_get(d, "field", field) && uruk_map_get(d, "value", value);
+  Dyn* l = uruk_as_list(d);
+  if (l && l->len == 3) {
+    *id = l->data[0];
+    *field = l->data[1];
+    *value = l->data[2];
+    return 1;
+  }
+  return 0;
+}
+
+static void op_uruk_urwrites(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "urwrites");
+  UrukReq* r = uruk_req;
+  if (!r) uruk_fail("urwrites: only inside a handler");
+  Cell listc = pop(cx);
+  Dyn* inputs = uruk_as_list(listc);
+  if (!inputs) uruk_reject(400, "urwrites: expected a list of write descriptors");
+  uruk_req_keep(r, listc);
+  for (uint64_t i = 0; i < inputs->len; i++) {
+    Cell id, field, value;
+    if (!uruk_write_descriptor(inputs->data[i], &id, &field, &value) || !uruk_is_str(field)) {
+      uruk_reject(400, "urwrites: item %llu needs {id field value}", (unsigned long long)i);
+    }
+    uruk_stage_write(r, id, field, value);
+  }
+}
+
+static void op_uruk_urlink(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "urlink");
+  UrukReq* r = uruk_req;
+  if (!r) uruk_fail("urlink: only inside a handler");
+  if (!r->in_action) uruk_reject(405, "urlink: a change needs an action");
+  Cell target = pop(cx), fieldc = pop(cx), source = pop(cx);
+  uruk_req_keep(r, fieldc);
+  if (source.tag != T_INT || source.i <= 0 || target.tag != T_INT || target.i <= 0) {
+    uruk_reject(400, "urlink: source and target ids must be positive integers");
+  }
+  UrukModel* sm = 0;
+  int sf = uruk_ref(uruk_cstr(fieldc), &sm);
+  UrukField* field = &sm->fields[sf];
+  if (!field->ref_model) uruk_reject(400, "urlink: %s is not a ref:Model field", uruk_cstr(fieldc));
+  UrukModel* tm = uruk_model_find(field->ref_model);
+  if (!tm) uruk_reject(400, "urlink: unknown target model '%s'", field->ref_model);
+  UrukRowInfo info;
+  uruk_row_info(tm, target.i, &info);
+  int staged = 0;
+  for (int i = 0; i < r->nwrites; i++) {
+    if (r->writes[i].m == tm && r->writes[i].id == target.i) { staged = 1; break; }
+  }
+  if (!info.exists && !staged) uruk_reject(404, "urlink: target %s %lld does not exist", tm->name, target.i);
+  if (info.exists) {
+    uruk_authorize(r, tm, info.owner, target.i);
+    uruk_req_note(r, tm, target.i, info.revision);
+  }
+  uruk_stage_write(r, source, fieldc, target);
 }
 
 /* ================= durable commit support (durable.c) ================= */

@@ -6,6 +6,33 @@ numbers are the current `OP_NAMES` indices in `comp/src/lex.rs`. Retired
 operations are listed with their fate. Behavior-only changes (same opcode,
 new semantics or performance) are listed under the commit that made them.
 
+## 2026-12-30 — Uruk background stage queues
+
+- **Trusted background workers and deferred continuation**: `urbackground`
+  submits durable labels or saved weaves without waiting, while
+  `URUK_TRUSTED_POOLS` explicitly permits selected pools to use the existing
+  model request/commit path in the parent host. Other workers remain
+  read-only. `urdefer` unwinds a trusted attempt into a delayed, lease-checked
+  ledger continuation without consuming the retry budget; jobs and steps gain
+  migrated `available_at` readiness columns.
+- **Pipeline integration**: `oish-server` submits a saved `dealFlow` graph and
+  individual stage workers to the `pipeline` pool. Per-stage pause, concurrency,
+  rate, and backlog guards defer work, and retry submits a fresh dependent
+  inspection without blocking the management request.
+
+## 2026-12-30 — Uruk prefixed model API and batch access
+
+- **Uruk `ur...` operations**: prefixed names cover model registration, routes,
+  field access, writes, templates, and jobs while the original spellings remain
+  deprecated compatibility aliases. `urfield`/`urinvoke` separate model reads
+  from worker calls; `urfields`/`urwrites` add ordered descriptor-based batch
+  access with request-local identity dictionaries.
+- **Uruk unit-of-work and links**: staged writes are visible to later reads in
+  the same action, bulk writes retain per-row revision/coalescing and atomic
+  commit behavior, and `ref:Model` fields plus `urlink` add validated many-to-one
+  references without implicit graph traversal. Literal bulk descriptors feed
+  supervised write grants; computed descriptors remain runtime-checked.
+
 ## 2026-12-29 — Uruk isolation, action grants, and acceptance
 
 - **Uruk invocation pool and typed channel**: supervised requests and worker

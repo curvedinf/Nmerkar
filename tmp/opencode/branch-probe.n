@@ -1,0 +1,7 @@
+'f print
+ret
+f:
+  1 fthen felse if_else
+  ret
+fthen: ret "then"
+felse: ret "else"

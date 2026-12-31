@@ -33,12 +33,26 @@ static void* uruk_weave_plan_build(Cell weave, char* err, size_t errn);
 static void uruk_weave_plan_free(void* plan);
 static long long uruk_weave_job_submit(void* plan, const char* pool, const char* args_json,
                                        long long uid, const char* scope, UrukReq* r, char* err, size_t errn);
+static void uruk_jobs_discard_req(UrukReq* r);
 static int uruk_weave_after_finish(long long job, long long step);
 static char* uruk_weave_job_result(long long job, int* multi);
 static int uruk_ext_send(Ctx* cx, int64_t mid);
 static long long uruk_job_find_idem(const char* idem);
 static void uruk_weave_idem(void* plan, const char* pool, const char* args_json, long long uid, UrukReq* r, char* idem);
 static int uruk_sup_enabled(void);
+
+/* The current claim and its optional trusted request context. */
+static _Thread_local struct {
+  Cell frozen;
+  int live;
+  UrukReq* req;
+  UrukReq* previous_req;
+  long long step, job;
+  char token[33];
+  int defer;
+  long long defer_ms;
+  char defer_reason[256];
+} uruk_work;
 
 /* a label's name, stable for the process's life: a recovered fn cell
    points at its name (labels.c), so the claim's copy is interned first */
@@ -129,6 +143,7 @@ static const char* URUK_LEDGER_SCHEMA =
     " attempts INTEGER NOT NULL DEFAULT 0,"
     " created_at INTEGER NOT NULL,"
     " updated_at INTEGER NOT NULL,"
+    " available_at INTEGER NOT NULL DEFAULT 0,"
     " scheduled INTEGER NOT NULL DEFAULT 0);"
     "CREATE TABLE IF NOT EXISTS steps("
     " id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -143,6 +158,7 @@ static const char* URUK_LEDGER_SCHEMA =
     " lease_token TEXT,"
     " result TEXT,"
     " error TEXT,"
+    " available_at INTEGER NOT NULL DEFAULT 0,"
     " created_at INTEGER NOT NULL,"
     " updated_at INTEGER NOT NULL);"
     "CREATE TABLE IF NOT EXISTS events("
@@ -368,6 +384,23 @@ static UrukPool* uruk_pool_get(const char* name, int n) {
   }
   return p;
 }
+
+/* Only deployment-selected pools may execute model writes in the parent
+   host. Everything else keeps the isolated, read-only worker channel. */
+static int uruk_pool_trusted(const char* name) {
+  const char* spec = getenv("URUK_TRUSTED_POOLS");
+  if (!spec || !*spec) return 0;
+  char* copy = uruk_strdup(spec);
+  if (!copy) return 0;
+  char* save = 0;
+  int found = 0;
+  for (char* tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(0, ",", &save)) {
+    if (!strcmp(tok, name)) { found = 1; break; }
+  }
+  free(copy);
+  return found;
+}
+
 static void uruk_sync_free(UrukSyncCall* c) {
   if (!c) return;
   free(c->label); free(c->args_json); free(c->result_json); free(c->error);
@@ -464,6 +497,30 @@ static int uruk_jobs_boot(void) {
       }
     }
     sqlite3_free(mig);
+    if (schema_ok) {
+      mig = 0;
+      if (sqlite3_exec(uruk_db, "ALTER TABLE jobs ADD COLUMN available_at INTEGER NOT NULL DEFAULT 0", 0, 0, &mig) != SQLITE_OK) {
+        if (!mig || !strstr(mig, "duplicate column name")) {
+          sqlite3_free(err); err = mig; mig = 0; schema_ok = 0;
+        }
+      }
+      sqlite3_free(mig);
+    }
+    if (schema_ok) {
+      mig = 0;
+      if (sqlite3_exec(uruk_db, "ALTER TABLE steps ADD COLUMN available_at INTEGER NOT NULL DEFAULT 0", 0, 0, &mig) != SQLITE_OK) {
+        if (!mig || !strstr(mig, "duplicate column name")) {
+          sqlite3_free(err); err = mig; mig = 0; schema_ok = 0;
+        }
+      }
+      sqlite3_free(mig);
+    }
+  }
+  if (schema_ok) {
+    char* index_err = 0;
+    if (sqlite3_exec(uruk_db, "CREATE INDEX IF NOT EXISTS steps_deferred_ready ON steps(state, pool, available_at, id)", 0, 0, &index_err) != SQLITE_OK) {
+      sqlite3_free(err); err = index_err; schema_ok = 0;
+    } else sqlite3_free(index_err);
   }
   if (!schema_ok || !uruk_weave_boot()) {
     uruk_log("jobs: cannot prepare the ledger %s: %s", path, err ? err : sqlite3_errmsg(uruk_db));
@@ -697,14 +754,14 @@ static long long uruk_job_submit(const char* label, int arity, const char* pool,
 
 /* ================= claim, finish, retry, cancel ================= */
 typedef struct UrukClaimed {
-  long long job, step;
+  long long job, step, uid;
   const char* label; /* interned: a recovered fn cell points at it */
   char pool[64];
   char token[33];
   char* args; /* the step input, as JSON text */
   char* input; /* the original job input for `input` in a Weave task */
   int arity;
-  int kind, fanout, terminal, multi, vector;
+  int kind, fanout, terminal, multi, vector, trusted;
   long long fanout_parent, item_index;
   void* sync; /* synchronous apply call, not a durable ledger step */
   char task[64];
@@ -756,8 +813,8 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
   char task[64] = "";
   char spool[64] = "";
   char* sargs = 0;
-  if (sqlite3_prepare_v2(uruk_db, "SELECT s.id,s.job_id,s.label,s.pool,s.arity,s.attempts,j.args,s.args,s.kind,s.fanout,s.terminal,s.task,j.multi,s.deps,s.fanout_parent,s.item_index FROM steps s JOIN jobs j ON j.id=s.job_id"
-                                  " WHERE s.state='queued' AND s.pool=?1 AND j.state IN ('queued','running')"
+  if (sqlite3_prepare_v2(uruk_db, "SELECT s.id,s.job_id,s.label,s.pool,s.arity,s.attempts,j.args,s.args,s.kind,s.fanout,s.terminal,s.task,j.multi,s.deps,s.fanout_parent,s.item_index,j.uid FROM steps s JOIN jobs j ON j.id=s.job_id"
+                                  " WHERE s.state='queued' AND s.pool=?1 AND s.available_at<=?2 AND j.state IN ('queued','running')"
                                   " AND (s.fanout_parent=0 OR (SELECT COUNT(*) FROM steps c WHERE c.fanout_parent=s.fanout_parent AND c.state='running') < (SELECT fanout FROM steps p WHERE p.id=s.fanout_parent))"
                                   " ORDER BY j.scheduled,s.id LIMIT 1",
                          -1, &q, 0) != SQLITE_OK) {
@@ -765,6 +822,7 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
     goto done;
   }
   sqlite3_bind_text(q, 1, pool, -1, SQLITE_STATIC);
+  sqlite3_bind_int64(q, 2, now);
   if (sqlite3_step(q) != SQLITE_ROW) {
     if (sqlite3_errcode(uruk_db) != SQLITE_DONE) oops = 1;
     goto done; /* nothing ready for this pool */
@@ -786,6 +844,7 @@ static int uruk_job_claim(const char* pool, UrukClaimed* out) {
     const char* deps = (const char*)sqlite3_column_text(q, 13);
     out->fanout_parent = sqlite3_column_int64(q, 14);
     out->item_index = sqlite3_column_int64(q, 15);
+    out->uid = sqlite3_column_int64(q, 16);
     vector = kind == 1 && deps && strcmp(deps, "[]") != 0 && out->fanout_parent == 0;
     const char* chosen = kind == 1 ? (step_args ? step_args : "null") : (job_args ? job_args : "null");
     sargs = uruk_strdup(chosen);
@@ -1015,6 +1074,137 @@ done:
   return ok;
 }
 
+/* Deferred continuation is distinct from a failed attempt: it preserves the
+   step and its graph dependencies, clears the lease, and becomes claimable
+   only after the requested delay. It does not consume the retry budget. */
+static int uruk_step_defer(long long step_id, const char* token, long long delay_ms, const char* reason) {
+  int ok = 0, stale = 0;
+  long long now = uruk_now_ms();
+  URUK_TX_LOCK();
+  sqlite3_stmt* q = 0, *sp = 0, *jp = 0, *ev = 0;
+  if (URUK_TX_BEGIN() != SQLITE_OK) goto done;
+  if (sqlite3_prepare_v2(uruk_db, "SELECT lease_token,job_id FROM steps WHERE id=?", -1, &q, 0) != SQLITE_OK) goto done;
+  sqlite3_bind_int64(q, 1, step_id);
+  if (sqlite3_step(q) != SQLITE_ROW) goto done;
+  const char* lt = (const char*)sqlite3_column_text(q, 0);
+  if (!lt || !token || strcmp(lt, token) != 0) { stale = 1; goto done; }
+  long long job = sqlite3_column_int64(q, 1);
+  sqlite3_finalize(q); q = 0;
+  long long ready = now + (delay_ms > 0 ? delay_ms : 0);
+  if (sqlite3_prepare_v2(uruk_db, "UPDATE steps SET state='queued',available_at=?,lease_token=NULL,lease_until=0,error=?,attempts=0,updated_at=? WHERE id=?", -1, &sp, 0) != SQLITE_OK) goto done;
+  sqlite3_bind_int64(sp, 1, ready);
+  sqlite3_bind_text(sp, 2, reason ? reason : "deferred", -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int64(sp, 3, now);
+  sqlite3_bind_int64(sp, 4, step_id);
+  if (sqlite3_step(sp) != SQLITE_DONE || sqlite3_changes(uruk_db) != 1) goto done;
+  if (sqlite3_prepare_v2(uruk_db, "UPDATE jobs SET state='queued',error=?,available_at=?,attempts=0,updated_at=? WHERE id=?", -1, &jp, 0) != SQLITE_OK) goto done;
+  sqlite3_bind_text(jp, 1, reason ? reason : "deferred", -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int64(jp, 2, ready);
+  sqlite3_bind_int64(jp, 3, now);
+  sqlite3_bind_int64(jp, 4, job);
+  if (sqlite3_step(jp) != SQLITE_DONE) goto done;
+  if (sqlite3_prepare_v2(uruk_db, "INSERT INTO events(job_id,at,kind,detail) VALUES(?,?,'deferred',?)", -1, &ev, 0) != SQLITE_OK) goto done;
+  sqlite3_bind_int64(ev, 1, job);
+  sqlite3_bind_int64(ev, 2, now);
+  char detail[640];
+  snprintf(detail, sizeof detail, "{\"step\":%lld,\"delay_ms\":%lld,\"reason\":%s}", step_id, delay_ms, uruk_json_qw(reason ? reason : "deferred"));
+  sqlite3_bind_text(ev, 3, detail, -1, SQLITE_TRANSIENT);
+  if (sqlite3_step(ev) != SQLITE_DONE) goto done;
+  if (URUK_TX_COMMIT() != SQLITE_OK) goto done;
+  ok = 1;
+done:
+  if (!ok) {
+    if (stale) uruk_log("jobs: the deferral of step %lld was discarded (its lease moved on)", step_id);
+    else uruk_log("jobs: deferral of step %lld failed: %s", step_id, sqlite3_errmsg(uruk_db));
+    URUK_TX_ROLLBACK();
+  } else uruk_jobs_wake_locked();
+  sqlite3_finalize(q); sqlite3_finalize(sp); sqlite3_finalize(jp); sqlite3_finalize(ev);
+  URUK_TX_UNLOCK();
+  return ok;
+}
+
+/* Trusted workers get a request-shaped unit of work so the existing model
+   authorization, staging and commit code can be reused. Isolated workers do
+   not get this context and retain their read-only channel. */
+static void uruk_worker_req_begin(UrukClaimed* c, Ctx* cx) {
+  uruk_work.step = c->step;
+  uruk_work.job = c->job;
+  snprintf(uruk_work.token, sizeof uruk_work.token, "%s", c->token);
+  uruk_work.defer = 0;
+  uruk_work.defer_ms = 0;
+  uruk_work.defer_reason[0] = 0;
+  uruk_work.req = 0;
+  uruk_work.previous_req = 0;
+  if (!c->trusted) return;
+  UrukReq* r = (UrukReq*)calloc(1, sizeof *r);
+  if (!r) die("uruk: out of memory");
+  r->cx = cx;
+  r->uid = c->uid;
+  r->in_action = 1;
+  r->seen = (UrukSeen*)calloc(URUK_REQ_SEEN, sizeof *r->seen);
+  if (!r->seen) die("uruk: out of memory");
+  r->keep = uf_mkp(uf_dyn_new(16));
+  UF_PROTECT((void**)(void*)&r->keep.i);
+  uruk_work.previous_req = uruk_req;
+  uruk_req = r;
+  uruk_work.req = r;
+}
+
+static void uruk_worker_req_end(UrukClaimed* c, Ctx* cx, int ok, const char* error, int cancelled, const char* result) {
+  (void)cx;
+  if (!c->trusted) {
+    if (ok && !cancelled) uruk_step_finish(c->step, c->token, result, 0);
+    else if (cancelled) uruk_step_finish(c->step, c->token, 0, 1);
+    else uruk_step_retry(c->step, c->token, error);
+    return;
+  }
+  UrukReq* r = uruk_work.req;
+  if (!r) return;
+  if (uruk_work.defer) {
+    if (r->nwrites || r->nsubs) {
+      uruk_step_retry(c->step, c->token, "urdefer cannot discard staged writes or submissions");
+    } else if (!uruk_step_defer(c->step, c->token, uruk_work.defer_ms, uruk_work.defer_reason)) {
+      uruk_step_retry(c->step, c->token, "could not defer the worker step");
+    }
+  } else if (cancelled) {
+    uruk_step_finish(c->step, c->token, 0, 1);
+  } else if (!ok) {
+    uruk_step_retry(c->step, c->token, error);
+  } else {
+    char* why = 0;
+    int changed = 0;
+    int status = uruk_commit(r, &why, &changed);
+    if (status) uruk_step_retry(c->step, c->token, why ? why : "could not commit worker writes");
+    else uruk_step_finish(c->step, c->token, result, 0);
+    free(why);
+  }
+  UF_UNPROTECT();
+  for (int i = 0; i < r->nbinds; i++) { free(r->binds[i].name); free(r->binds[i].error); }
+  for (int i = 0; i < r->nwrites; i++) uruk_value_clear(&r->writes[i].v);
+  uruk_jobs_discard_req(r);
+  free(r->uname); free(r->csrf); free(r->host); free(r->seen);
+  uruk_req = uruk_work.previous_req;
+  free(r);
+  uruk_work.req = 0;
+  uruk_work.previous_req = 0;
+}
+
+static void op_uruk_urdefer(Ctx* cx) {
+  uruk_sup_require_channel(URUK_SUP_OP_WRITE, "urdefer");
+  if (!uruk_work.live || !uruk_work.req) uruk_fail("urdefer: only inside a trusted worker step");
+  Cell reason = pop(cx), delay = pop(cx);
+  if (delay.tag != T_INT || delay.i <= 0) uruk_reject(400, "urdefer: delay must be a positive number of milliseconds");
+  if (!uruk_is_str(reason)) uruk_reject(400, "urdefer: reason must be a string");
+  if (uruk_work.req->nwrites || uruk_work.req->nsubs) uruk_fail("urdefer: stage or submit work before deferring, not after");
+  uruk_work.defer = 1;
+  uruk_work.defer_ms = delay.i;
+  snprintf(uruk_work.defer_reason, sizeof uruk_work.defer_reason, "%s", uruk_cstr(reason));
+  /* Unwind the current label immediately. The worker's contained call boundary
+     turns this into the deferred ledger transition instead of a failed attempt;
+     no subsequent statement can stage a write before that transition. */
+  die("urdefer");
+}
+
 /* request cancellation. A queued job stops now (its steps too); a running
    one is marked and stops after its current attempt (the attempt's result
    is then discarded); a job that already landed stays as it is. Answers
@@ -1218,11 +1408,6 @@ static char* uruk_json_text(Ctx* cx, Cell* vp) {
 
 /* ================= the worker ================= */
 /* the claim a worker is running, for `input` */
-static _Thread_local struct {
-  Cell frozen;
-  int live;
-} uruk_work;
-
 static int uruk_label_by_name(const char* name, int arity, Cell* fn); /* labels.c */
 
 /* ---- static boundary schemas (emitted by comp/src/gen.rs) ---- */
@@ -1441,6 +1626,7 @@ static void uruk_run_claimed(UrukClaimed* c) {
   Cell out = uf_mki(0);
   UfFn* f = (UfFn*)fn.i;
   long frame = nk_spawn_frame(f->addr);
+  uruk_worker_req_begin(c, cx);
   int ok = uf_try_call(cx, fn, frame, nargs, &out);
   char* result_json = 0;
   char* error = 0;
@@ -1476,9 +1662,7 @@ static void uruk_run_claimed(UrukClaimed* c) {
     cancelled = ji.cancel_requested && ji.state == UJ_RUNNING;
     uruk_job_info_free(&ji);
   }
-  if (ok && !cancelled) uruk_step_finish(c->step, c->token, result_json, 0);
-  else if (cancelled) uruk_step_finish(c->step, c->token, 0, 1);
-  else uruk_step_retry(c->step, c->token, error);
+  uruk_worker_req_end(c, cx, ok, error, cancelled, result_json);
   free(result_json);
   free(error);
   ctx_free(cx);
@@ -1576,7 +1760,8 @@ static void* uruk_pool_worker(void* arg) {
       URUK_TX_UNLOCK();
       continue;
     }
-    if (uruk_sup_enabled()) uruk_supervised_claim(&c);
+    c.trusted = uruk_pool_trusted(p->name);
+    if (uruk_sup_enabled() && !c.trusted) uruk_supervised_claim(&c);
     else uruk_run_claimed(&c);
     uruk_claim_free(&c);
   }

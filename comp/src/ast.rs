@@ -251,6 +251,10 @@ pub struct UrukAction {
     /// The model field that constrains each parameter, when a write makes
     /// that relationship visible to the host (`Note.text`, for example).
     pub param_fields: Vec<Option<String>>,
+    /// Every model field this action may write, including writes in static
+    /// helper calls. This is an allowlist, not a parameter schema: an action
+    /// may write several fields or none, independently of its arity.
+    pub write_fields: Vec<String>,
     /// Callable labels and saved-Weave task labels this action may submit.
     /// Empty means no statically known grant; the host fails closed for a
     /// staged job when the action has no matching entry.

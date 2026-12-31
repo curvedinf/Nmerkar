@@ -3236,7 +3236,7 @@ pub fn gen(
             o.push_str(
                 "/* ==== uruk boundary contracts ==== */\n\
                  #define UF_URUK_HAS_CONTRACTS 1\n\
-                 typedef struct { const char* name; long n; const char* const* params; const char* const* types; const char* const* fields; const char* const* jobs; long njobs; } UrukActionContract;\n\
+                 typedef struct { const char* name; long n; const char* const* params; const char* const* types; const char* const* fields; const char* const* writes; long nwrites; const char* const* jobs; long njobs; } UrukActionContract;\n\
                  static const UrukActionContract* uf_uruk_contracts = 0;\n\
                  static long uf_uruk_contracts_n = 0;\n\
                  typedef struct { const char* label; const char* name; long arity; long nparams; const char* const* params; const char* result; const char* required; int has_min; int64_t min; int has_max; int64_t max; int bounded; } UrukLabelContract;\n\
@@ -3535,12 +3535,14 @@ o.push_str("\nstatic void nk_run(Ctx*cx, long pc){\n  uf_current_ctx=cx;\n  if(p
                 o.push_str(&format!("  static const char* uf_uruk_contract_params_{}[] = {{{}}};\n", i, if params.is_empty() { "0".to_string() } else { params }));
                 o.push_str(&format!("  static const char* uf_uruk_contract_types_{}[] = {{{}}};\n", i, if types.is_empty() { "0".to_string() } else { types }));
                 o.push_str(&format!("  static const char* uf_uruk_contract_fields_{}[] = {{{}}};\n", i, if fields.is_empty() { "0".to_string() } else { fields }));
+                let writes = action.write_fields.iter().map(|field| format!("\"{}\"", c_escape(field))).collect::<Vec<_>>().join(",");
+                o.push_str(&format!("  static const char* uf_uruk_contract_writes_{}[] = {{{}}};\n", i, if writes.is_empty() { "0".to_string() } else { writes }));
                 let jobs = action.jobs.iter().map(|label| format!("\"{}\"", c_escape(label))).collect::<Vec<_>>().join(",");
                 o.push_str(&format!("  static const char* uf_uruk_contract_jobs_{}[] = {{{}}};\n", i, if jobs.is_empty() { "0".to_string() } else { jobs }));
             }
             let entries = plan.actions.iter().enumerate().map(|(i, action)| {
-                format!("{{\"{}\",{},uf_uruk_contract_params_{},uf_uruk_contract_types_{},uf_uruk_contract_fields_{},uf_uruk_contract_jobs_{},{}}}",
-                    c_escape(&action.name), action.param_types.len(), i, i, i, i, action.jobs.len())
+                format!("{{\"{}\",{},uf_uruk_contract_params_{},uf_uruk_contract_types_{},uf_uruk_contract_fields_{},uf_uruk_contract_writes_{},{},uf_uruk_contract_jobs_{},{}}}",
+                    c_escape(&action.name), action.param_types.len(), i, i, i, i, action.write_fields.len(), i, action.jobs.len())
             }).collect::<Vec<_>>().join(",");
             o.push_str(&format!("  static const UrukActionContract uf_uruk_contracts_v[] = {{{}}};\n  uf_uruk_contracts=uf_uruk_contracts_v;uf_uruk_contracts_n={};\n", entries, plan.actions.len()));
         }
